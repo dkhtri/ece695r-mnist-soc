@@ -1178,102 +1178,47 @@ typedef struct {
 	int8_t w_q[];
 } kad_quant_cache_t;
 
-static inline int8_t kad_clamp_q(int val, int max_int)
-{
+static inline int8_t kad_clamp_q(int val, int max_int) {
 	if (val > max_int) return (int8_t)max_int;
 	if (val < -max_int) return (int8_t)(-max_int);
 	return (int8_t)val;
 }
 
-static float kad_quantize_tensor(int len, const float *src, int8_t *dst, int n_bits)
-{
-	int max_int = (1 << (n_bits - 1)) - 1;
-	float max_val = 0.0f;
-	int i;
-	for (i = 0; i < len; ++i) {
-		float a = fabsf(src[i]);
-		if (a > max_val) max_val = a;
-	}
-	float scale = (max_val > 0.0f) ? (max_val / (float)max_int) : 1.0f;
-	float inv_scale = 1.0f / scale;
-	for (i = 0; i < len; ++i) {
-		int v = (int)roundf(src[i] * inv_scale);
-		dst[i] = kad_clamp_q(v, max_int);
-	}
-	return scale;
-}
-
-static inline int32_t kad_dot_int8(int n, const int8_t *x, const int8_t *y)
-{
-	int32_t acc = 0;
-	int k = 0;
-	for (; k <= n - 4; k += 4) {
-		acc += (int32_t)x[k]   * (int32_t)y[k]
-		     + (int32_t)x[k+1] * (int32_t)y[k+1]
-		     + (int32_t)x[k+2] * (int32_t)y[k+2]
-		     + (int32_t)x[k+3] * (int32_t)y[k+3];
-	}
-	for (; k < n; ++k) {
-		acc += (int32_t)x[k] * (int32_t)y[k];
-	}
-	return acc;
-}
-
-static void conv2d_move_1to3_q(int d[4], const float *x, int8_t *y_q, float *scale_out, int n_bits)
-{
-	int max_int = (1 << (n_bits - 1)) - 1;
-	int len = d[0] * d[1] * d[2] * d[3];
-	float max_val = 0.0f;
-	int i, j, k, l;
-	for (i = 0; i < len; ++i) {
-		float a = fabsf(x[i]);
-		if (a > max_val) max_val = a;
-	}
-	float scale = (max_val > 0.0f) ? (max_val / (float)max_int) : 1.0f;
-	float inv_scale = 1.0f / scale;
-	for (i = 0; i < d[0]; ++i)
-		for (j = 0; j < d[1]; ++j)
-			for (k = 0; k < d[2]; ++k) {
-				int ik = (i * d[2] + k) * d[3], ijk = ((i * d[1] + j) * d[2] + k) * d[3];
-				for (l = 0; l < d[3]; ++l) {
-					int v = (int)roundf(x[ijk + l] * inv_scale);
-					y_q[(ik + l) * d[1] + j] = kad_clamp_q(v, max_int);
-				}
-			}
-	*scale_out = scale;
-}
-
-static kad_quant_cache_t *kad_get_quant_cache(kad_node_t *w, int n_bits, int reorder_nhwc)
-{
-	int w_len = kad_len(w);
-	kad_quant_cache_t *cache = (kad_quant_cache_t*)w->ptr;
-	if (cache == NULL || cache->n_bits != n_bits) {
-		if (cache) free(cache);
-		cache = (kad_quant_cache_t*)malloc(sizeof(kad_quant_cache_t) + w_len * sizeof(int8_t));
-		cache->n_bits = n_bits;
-		if (reorder_nhwc) {
-			conv2d_move_1to3_q(w->d, w->x, cache->w_q, &cache->scale_w, n_bits);
-		} else {
-			cache->scale_w = kad_quantize_tensor(w_len, w->x, cache->w_q, n_bits);
-		}
-		w->ptr = cache;
-	}
-	return cache;
-}
-
 /* Option A: Parameterized integer matrix-vector dot product kernel */
 static void kad_cmul_int_kernel(int n_bits, int n_out, int n_in, const float *A, const int8_t *B_q, float scale_B, float *C)
 {
-	int8_t stack_buf[4608];
-	int8_t *A_q = (n_in <= 4608) ? stack_buf : (int8_t*)malloc(n_in * sizeof(int8_t));
-	float scale_A = kad_quantize_tensor(n_in, A, A_q, n_bits);
+	int max_int = (1 << (n_bits - 1)) - 1;
+	float max_a = 0.0f;
+	int k, j;
+	for (k = 0; k < n_in; ++k) {
+		float a = fabsf(A[k]);
+		if (a > max_a) max_a = a;
+	}
+	float scale_A = (max_a > 0.0f) ? (max_a / (float)max_int) : 1.0f;
+	float inv_scale_A = 1.0f / scale_A;
+
+	int8_t A_q[n_in];
+	for (k = 0; k < n_in; ++k) {
+		int v = (int)roundf(A[k] * inv_scale_A);
+		A_q[k] = kad_clamp_q(v, max_int);
+	}
+
 	float scale_total = scale_A * scale_B;
-	int j;
 	for (j = 0; j < n_out; ++j) {
-		int32_t acc = kad_dot_int8(n_in, A_q, B_q + j * n_in);
+		int32_t acc = 0;
+		const int8_t *B_row = B_q + j * n_in;
+		k = 0;
+		for (; k <= n_in - 4; k += 4) {
+			acc += (int32_t)A_q[k]   * (int32_t)B_row[k]
+			     + (int32_t)A_q[k+1] * (int32_t)B_row[k+1]
+			     + (int32_t)A_q[k+2] * (int32_t)B_row[k+2]
+			     + (int32_t)A_q[k+3] * (int32_t)B_row[k+3];
+		}
+		for (; k < n_in; ++k) {
+			acc += (int32_t)A_q[k] * (int32_t)B_row[k];
+		}
 		C[j] = (float)acc * scale_total;
 	}
-	if (A_q != stack_buf) free(A_q);
 }
 
 int kad_op_cmul(kad_node_t *p, int action)
@@ -1293,7 +1238,27 @@ int kad_op_cmul(kad_node_t *p, int action)
 		memset(p->x, 0, n_a_row * n_b_row * sizeof(float));
 		if (q[0]->x && q[1]->x) {
 			if (kad_quantize_bits > 0 && n_a_row == 1) {
-				kad_quant_cache_t *cache = kad_get_quant_cache(q[1], kad_quantize_bits, 0);
+				kad_node_t *w = q[1];
+				int w_len = kad_len(w);
+				kad_quant_cache_t *cache = (kad_quant_cache_t*)w->ptr;
+				if (cache == NULL || cache->n_bits != kad_quantize_bits) {
+					if (cache) free(cache);
+					cache = (kad_quant_cache_t*)malloc(sizeof(kad_quant_cache_t) + w_len * sizeof(int8_t));
+					cache->n_bits = kad_quantize_bits;
+					int max_int = (1 << (kad_quantize_bits - 1)) - 1;
+					float max_w = 0.0f;
+					for (i = 0; i < w_len; ++i) {
+						float a = fabsf(w->x[i]);
+						if (a > max_w) max_w = a;
+					}
+					cache->scale_w = (max_w > 0.0f) ? (max_w / (float)max_int) : 1.0f;
+					float inv_scale_w = 1.0f / cache->scale_w;
+					for (i = 0; i < w_len; ++i) {
+						int v = (int)roundf(w->x[i] * inv_scale_w);
+						cache->w_q[i] = kad_clamp_q(v, max_int);
+					}
+					w->ptr = cache;
+				}
 				kad_cmul_int_kernel(kad_quantize_bits, n_b_row, n_col, q[0]->x, cache->w_q, cache->scale_w, p->x);
 			} else {
 				kad_sgemm_simple(0, 1, n_a_row, n_b_row, n_col, q[0]->x, q[1]->x, p->x); /* Y = X * trans(W) */
@@ -2136,54 +2101,6 @@ int kad_op_conv2d(kad_node_t *p, int action) /* in the number-channel-height-wid
 	kad_node_t *q = p->child[0], *w = p->child[1];
 	float *t = 0, *q1 = 0, *w1 = 0, *x_padded = 0;
 	int algo_switch = 0;
-
-	if (action == KAD_FORWARD && kad_quantize_bits > 0) {
-		kad_quant_cache_t *cache = (kad_quant_cache_t*)w->ptr;
-		if (cache == NULL || cache->n_bits != kad_quantize_bits) {
-			conv_rot180(w->d[0] * w->d[1], w->d[2] * w->d[3], w->x);
-			cache = kad_get_quant_cache(w, kad_quantize_bits, 1);
-			conv_rot180(w->d[0] * w->d[1], w->d[2] * w->d[3], w->x);
-		}
-		int8_t *q1_q = (int8_t*)malloc(kad_len(q) * sizeof(int8_t));
-		int8_t *xp_q = (aux[1].pad[0] + aux[1].pad[1] > 0)
-			? (int8_t*)calloc((q->d[3] + aux[1].pad[0] + aux[1].pad[1]) * q->d[1], sizeof(int8_t))
-			: 0;
-		float scale_q = 1.0f;
-		conv2d_move_1to3_q(q->d, q->x, q1_q, &scale_q, kad_quantize_bits);
-		float scale_total = scale_q * cache->scale_w;
-		int n, c1, i, j, k;
-		int m = w->d[3] * w->d[1];
-		int j_skip = aux[1].stride * q->d[1];
-		for (n = 0; n < q->d[0]; ++n) {
-			for (c1 = 0; c1 < w->d[0]; ++c1) {
-				for (i = 0; i < p->d[2]; ++i) {
-					float *yy_row = &p->x[((n * p->d[1] + c1) * p->d[2] + i) * p->d[3]];
-					for (j = 0; j < p->d[3]; ++j) {
-						int32_t acc = 0;
-						for (k = 0; k < w->d[2]; ++k) {
-							int ii = i * aux[0].stride + k - aux[0].pad[0];
-							if (ii >= 0 && ii < q->d[2]) {
-								const int8_t *ww = &cache->w_q[(c1 * w->d[2] + k) * m];
-								const int8_t *xx;
-								const int8_t *row_ptr = &q1_q[((n * q->d[2] + ii) * q->d[3]) * q->d[1]];
-								if (xp_q) {
-									memcpy(xp_q + aux[1].pad[0] * q->d[1], row_ptr, q->d[3] * q->d[1] * sizeof(int8_t));
-									xx = xp_q + j * j_skip;
-								} else {
-									xx = row_ptr + j * j_skip;
-								}
-								acc += kad_dot_int8(m, ww, xx);
-							}
-						}
-						yy_row[j] = (float)acc * scale_total;
-					}
-				}
-			}
-		}
-		free(q1_q);
-		free(xp_q);
-		return 0;
-	}
 
 	if (action == KAD_FORWARD || action == KAD_BACKWARD) { /* allocate working space */
 		if (w->d[3] * w->d[1] < 16) {

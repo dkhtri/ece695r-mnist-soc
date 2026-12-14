@@ -17,7 +17,6 @@
 #include "xil_cache.h"
 #define USE_HDMI_DISPLAY 1
 #endif
-#include "ece695r/ece695r_eval.h"
 
 int main(int argc, char *argv[])
 {
@@ -25,7 +24,6 @@ int main(int argc, char *argv[])
 	kann_data_t *x, *y;
 	char *fn_in = 0, *fn_out = 0;
 	int c, mini_size = 64, max_epoch = 20, max_drop_streak = 10, seed = 131, n_h_fc = 128, n_h_flt = 32, n_threads = 1;
-	int host_qbits = 8;
 	float lr = 0.001f, dropout = 0.2f, frac_val = 0.1f;
 
 #if ECE695R
@@ -34,14 +32,15 @@ int main(int argc, char *argv[])
 	Xil_ICacheEnable();
 	Xil_DCacheEnable();
 
+	unsigned long long t_begin, t_end;
+
 	video_clear();
 	if (ece695r_timer_start() != XST_SUCCESS) {
 		printf("[ERROR] Cannot start the AXI timer\n");
 		return 1;
 	}
-	(void)argc; (void)argv; (void)c; (void)host_qbits;
 #else
-	while ((c = getopt(argc, argv, "i:o:m:h:f:d:s:t:v:q:")) >= 0) {
+	while ((c = getopt(argc, argv, "i:o:m:h:f:d:s:t:v:")) >= 0) {
 		if (c == 'i') fn_in = optarg;
 		else if (c == 'o') fn_out = optarg;
 		else if (c == 'm') max_epoch = atoi(optarg);
@@ -51,7 +50,6 @@ int main(int argc, char *argv[])
 		else if (c == 's') seed = atoi(optarg);
 		else if (c == 't') n_threads = atoi(optarg);
 		else if (c == 'v') frac_val = atof(optarg);
-		else if (c == 'q') host_qbits = atoi(optarg);
 	}
 
 	if (argc - optind == 0 || (argc - optind == 1 && fn_in == 0)) {
@@ -131,7 +129,8 @@ int main(int argc, char *argv[])
 		if (fn_out) kann_save(fn_out, ann);
 		kann_data_free(y);
 	} else { // inference
-		int n_out;
+		int i, j, n_out;
+		int num_correct_classifications = 0;
 		kann_switch(ann, 0);
 		n_out = kann_dim_out(ann); // n_out: num_classes (0-9)
 		assert(n_out == 10);
@@ -141,20 +140,79 @@ int main(int argc, char *argv[])
 #if USE_HDMI_DISPLAY
 		int number_of_images_on_screen = images_per_row * images_per_col;
 		number_of_images_to_process = (number_of_images_to_process < number_of_images_on_screen)? number_of_images_to_process : number_of_images_on_screen;
-		int use_hdmi = 1, cols_per_row = images_per_row;
-#else
-		int use_hdmi = 0, cols_per_row = 0;
 #endif
-		/* Run FP32 golden baseline followed by INT8 (add e.g. 6, 4 to sweep more bit-widths). */
-		static const int quant_bits[] = {8};
-		ece695r_run_baseline_and_quant("CNN", ann, x, number_of_images_to_process, n_out,
-		                               quant_bits, (int)(sizeof(quant_bits) / sizeof(quant_bits[0])),
-		                               use_hdmi, cols_per_row);
+		printf("[INFO] Starting classification of %d test images...\n", number_of_images_to_process);
+
+#if ECE695R
+		t_begin = ece695r_timer_read();
+#endif
+
+#if USE_HDMI_DISPLAY
+		for (image_col = 0; image_col < images_per_col; image_col++) {
+			for (image_row = 0; image_row < images_per_row; image_row++) {
+				const float *y;
+				int image_index = (image_col * images_per_row) + image_row;
+				if (number_of_images_to_process <= image_index) break;
+				y = kann_apply1(ann, x->x[image_index]); // x->x[i]: each image as an array of float
+				int golden = x->rname[image_index][strlen(x->rname[image_index])-1] - '0'; // golden label parsed from x->rname[i]
+				int inferred = 0; // class which has the max score
+				float max = y[0];
+				for (j = 1; j < n_out; j++) {
+					if (y[j] > max) {
+						inferred = j;
+						max = y[j];
+					}
+				}
+				if (golden == inferred) num_correct_classifications++;
+				printf("[INFO] Image[%d] classified as %d (should be %d)\n", image_index, inferred, golden);
+				video_draw_label(image_row, image_col, 1, 'P', inferred,
+						inferred != golden ? 255 : 0,
+						inferred == golden ? 255 : 0, 0);
+			}
+		}
 #else
-		int number_of_images_to_process = (NUM_TEST_IMAGES < x->n_row)? NUM_TEST_IMAGES : x->n_row;
-		ece695r_run_baseline_and_quant("CNN", ann, x, number_of_images_to_process, n_out,
-		                               &host_qbits, host_qbits > 0 ? 1 : 0,
-		                               0, 0);
+		for (i = 0; i < number_of_images_to_process; i++) {
+			const float *y;
+			y = kann_apply1(ann, x->x[i]); // x->x[i]: each image as an array of float
+			int golden = x->rname[i][strlen(x->rname[i])-1] - '0'; // golden label parsed from x->rname[i]
+			int inferred = 0; // class which has the max score
+			float max = y[0];
+			for (j = 1; j < n_out; j++) {
+				if (y[j] > max) {
+					inferred = j;
+					max = y[j];
+				}
+			}
+			if (golden == inferred) num_correct_classifications++;
+			printf("[INFO] Image[%d] classified as %d (should be %d)\n", i, inferred, golden);
+		}
+#endif
+
+#else
+		for (i = 0; i < x->n_row; ++i) {
+			const float *y;
+			y = kann_apply1(ann, x->x[i]);
+			if (x->rname) printf("%s\t", x->rname[i]);
+			for (j = 0; j < n_out; ++j) {
+				if (j) putchar('\t');
+				printf("%.3g", y[j] + 1.0f - 1.0f);
+			}
+			putchar('\n');
+		}
+#endif
+#if ECE695R
+		t_end = ece695r_timer_read();
+#endif
+#if ECE695R
+		/* ECE695R: only the board path counts correct classifications; the
+		   host path above prints each output vector instead, as upstream did. */
+		printf("[RESULT] %d out of %d images (%0.2f%%) classified correctly\n", num_correct_classifications, number_of_images_to_process, (float) num_correct_classifications / (float) number_of_images_to_process * 100.0f);
+#endif
+
+#if ECE695R
+		/* The original asked for two regions, "inference" and "display", but
+		   only ever measured the first; the second was never begun. */
+		ece695r_timer_report("inference", t_end - t_begin);
 #endif
 	}
 

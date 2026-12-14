@@ -221,11 +221,6 @@ void kad_trap_fe(void); /* abort on divide-by-zero and NaN */
 void kad_print_graph(FILE *fp, int n, kad_node_t **v);
 void kad_check_grad(int n, kad_node_t **a, int from);
 
-/* kernel profiling routines */
-void kad_prof_reset(void);
-void kad_prof_print_summary(void);
-extern int kad_quantize_bits;
-
 #ifdef __cplusplus
 }
 #endif
