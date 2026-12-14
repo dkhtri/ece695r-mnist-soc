@@ -1,21 +1,17 @@
-# Vitis / Vivado generated files
-build/
-_ide/
-.Xil/
-.cache/
-.theia/
-logs/
-compile_commands.json
-*.log
-*.jou
-*.str
-*.o
-*.elf
-*.elf.size
+# Hardware: ignore everything except the block design, wrapper, XSA and bitstream
+hardware/*
+!hardware/soc/
+hardware/soc/*
+!hardware/soc/system_wrapper.xsa
+!hardware/soc/soc.srcs/
+hardware/soc/soc.srcs/utils_1/
+!hardware/soc/soc.runs/
+hardware/soc/soc.runs/*
+!hardware/soc/soc.runs/impl_1/
+hardware/soc/soc.runs/impl_1/*
+!hardware/soc/soc.runs/impl_1/system_wrapper.bit
 
-# Vivado run directories
-*.runs/
-*.gen/
-*.hw/
-*.sim/
-*.ip_user_files/
+# Software: Vitis files containing machine paths (see also software/.gitignore)
+software/**/app.yaml
+software/**/.clangd
+software/hdmi/src/README.txt

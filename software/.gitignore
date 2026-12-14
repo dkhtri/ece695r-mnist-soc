@@ -1,0 +1,52 @@
+# ==============================================================================
+# Vitis 2023.2 Unified IDE workspace & generated files (contain absolute paths)
+# ==============================================================================
+.vitisWorkspace.json
+.repo.yaml
+.peers.ini
+.lock
+.theia/
+.rigel_lopper/
+.Xil/
+_ide/
+vitis-comp.json
+compile_commands.json
+.compile_commands/
+.cache/
+logs/
+*.log
+*.jou
+*.str
+
+# Generated Vitis platform/BSP and hardware handoff copies
+platform/
+
+# Empty scratch folder if unused
+mnist/
+
+# ==============================================================================
+# Build outputs & compiled binaries
+# ==============================================================================
+build/
+*.o
+*.obj
+*.d
+*.a
+*.elf
+*.elf.size
+*.bin
+*.pdi
+*.bit
+*.mmi
+*.out
+a.out
+
+# ==============================================================================
+# Vivado generated directories (in case Vivado artifacts are placed here)
+# ==============================================================================
+*.runs/
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.sim/
