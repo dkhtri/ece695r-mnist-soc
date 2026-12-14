@@ -1,0 +1,253 @@
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <string.h>  /* ECE695R: strlen(), used on the row names */
+#include <stdio.h>
+#include "kann/kann.h"
+#include "kann/kann_data.h"
+
+#ifndef ECE695R        /* build for the host with -DECE695R=0 */
+#define ECE695R 1
+#endif
+
+#define NUM_TEST_IMAGES 100
+#define QUANT_BITS 8 /* Set to 8, 7, 6, 5, 4, 3, 2 for Option A, or 0 for baseline FP32 */
+
+#if ECE695R
+#include "ece695r/ece695r_timer.h"
+#include "ece695r/ece695r_video.h"
+#include "ece695r/ece695r_files.h"
+#include "xil_cache.h"
+#define USE_HDMI_DISPLAY 1
+#endif
+
+static kann_t *model_gen(int n_in, int n_out, int loss_type, int n_h_layers, int n_h_neurons, float h_dropout)
+{
+	int i;
+	kad_node_t *t;
+	t = kann_layer_input(n_in);
+	for (i = 0; i < n_h_layers; ++i)
+		t = kann_layer_dropout(kad_relu(kann_layer_dense(t, n_h_neurons)), h_dropout);
+	return kann_new(kann_layer_cost(t, n_out, loss_type), 0);
+}
+
+int main(int argc, char *argv[])
+{
+	int max_epoch = 50, mini_size = 64, max_drop_streak = 10, loss_type = KANN_C_CEB;
+	int i, j, c, n_h_neurons = 64, n_h_layers = 1, seed = 11, n_threads = 1;
+	kann_data_t *in = 0;
+	kann_t *ann = 0;
+	char *out_fn = 0, *in_fn = 0;
+	float lr = 0.001f, frac_val = 0.1f, h_dropout = 0.0f;
+
+#if ECE695R
+	/* The MicroBlaze comes out of reset with its caches off, and everything
+	   here runs from DDR. Without this the filter runs several times slower. */
+	Xil_ICacheEnable();
+	Xil_DCacheEnable();
+
+	unsigned long long t_begin, t_end;
+
+	video_clear();
+	if (ece695r_timer_start() != XST_SUCCESS) {
+		printf("[ERROR] Cannot start the AXI timer\n");
+		return 1;
+	}
+
+#else
+	while ((c = getopt(argc, argv, "n:l:s:r:m:B:o:i:d:v:Mt:q:")) >= 0) {
+		if (c == 'n') n_h_neurons = atoi(optarg);
+		else if (c == 'l') n_h_layers = atoi(optarg);
+		else if (c == 's') seed = atoi(optarg);
+		else if (c == 'i') in_fn = optarg;
+		else if (c == 'o') out_fn = optarg;
+		else if (c == 'r') lr = atof(optarg);
+		else if (c == 'm') max_epoch = atoi(optarg);
+		else if (c == 'B') mini_size = atoi(optarg);
+		else if (c == 'd') h_dropout = atof(optarg);
+		else if (c == 'v') frac_val = atof(optarg);
+		else if (c == 'M') loss_type = KANN_C_CEM;
+		else if (c == 't') n_threads = atoi(optarg);
+		else if (c == 'q') kad_quantize_bits = atoi(optarg);
+	}
+	if (argc - optind < 1) {
+		FILE *fp = stdout;
+		fprintf(fp, "Usage: mlp [options] <in.knd> [truth.knd]\n");
+		fprintf(fp, "Options:\n");
+		fprintf(fp, "  Model construction:\n");
+		fprintf(fp, "    -i FILE     read trained model from FILE []\n");
+		fprintf(fp, "    -o FILE     save trained model to FILE []\n");
+		fprintf(fp, "    -s INT      random seed [%d]\n", seed);
+		fprintf(fp, "    -l INT      number of hidden layers [%d]\n", n_h_layers);
+		fprintf(fp, "    -n INT      number of hidden neurons per layer [%d]\n", n_h_neurons);
+		fprintf(fp, "    -d FLOAT    dropout at the hidden layer(s) [%g]\n", h_dropout);
+		fprintf(fp, "    -M          use multi-class cross-entropy (binary by default)\n");
+		fprintf(fp, "  Model training:\n");
+		fprintf(fp, "    -r FLOAT    learning rate [%g]\n", lr);
+		fprintf(fp, "    -m INT      max number of epochs [%d]\n", max_epoch);
+		fprintf(fp, "    -B INT      mini-batch size [%d]\n", mini_size);
+		fprintf(fp, "    -v FLOAT    fraction of data used for validation [%g]\n", frac_val);
+		fprintf(fp, "    -t INT      number of threads [%d]\n", n_threads);
+		return 1;
+	}
+	
+	if (argc - optind == 1 && in_fn == 0) {
+		fprintf(stderr, "ERROR: please specify a trained model with option '-i'.\n");
+		return 1;
+	}
+#endif
+
+	kad_trap_fe();
+	kann_srand(seed);
+#if ECE695R
+	/* There is no filesystem on the board. lscript.ld links the model
+	   file into the executable, and fmemopen hands those bytes to KANN's
+	   own loader as if they had been read from disk. */
+	printf("[INFO] Loading the embedded model...\n");
+	FILE *mp = fmemopen((void *)kan_file, kan_file_size, "rb");
+	ann = kann_load_fp(mp);
+	fclose(mp);
+	assert(kann_dim_in(ann) == 28 * 28);
+#else
+	if (in_fn) {
+		printf("[INFO] Loading model from %s...\n", in_fn);
+		ann = kann_load(in_fn);
+		assert(kann_dim_in(ann) == 28 * 28);
+	}
+#endif
+#if ECE695R
+	printf("[INFO] Loading the embedded test images...\n");
+	FILE *dp = fmemopen((void *)knd_file, knd_file_size, "r");
+	in = kann_data_read_fp(dp);
+	fclose(dp);
+	assert(in->n_col == 28 * 28);
+#else
+	printf("[INFO] Loading test images from %s...\n", argv[optind]);
+	in = kann_data_read(argv[optind]);
+	assert(in->n_col == 28 * 28);
+#endif
+
+#if USE_HDMI_DISPLAY
+	int image_row, image_col;
+	int images_per_row = VIDEO_COLS;
+	int images_per_col = VIDEO_ROWS;
+	for (image_col = 0; image_col < images_per_col; image_col++) {
+		for (image_row = 0; image_row < images_per_row; image_row++) {
+			int image_index = (image_col * images_per_row) + image_row;
+			if (image_index >= in->n_row) break;
+			video_draw_digit(image_row, image_col, in->x[image_index]);
+			/* The true label, where the character buffer used to put it. */
+			video_draw_label(image_row, image_col, 0, 'L',
+					in->rname[image_index][strlen(in->rname[image_index])-1] - '0',
+					255, 255, 255);
+		}
+	}
+	/* Start scanning out now, so predictions appear as they are made. The
+	   reader re-reads this buffer from DDR continuously once started, which
+	   measures at about 0.2% on inference -- worth it for a live display. */
+	video_show();
+#endif
+
+	if (0) { // train
+		kann_data_t *out;
+		out = kann_data_read(argv[optind+1]);
+		assert(in->n_row == out->n_row);
+		if (ann) assert(kann_dim_out(ann) == out->n_col);
+		else ann = model_gen(in->n_col, out->n_col, loss_type, n_h_layers, n_h_neurons, h_dropout);
+		if (n_threads > 1) kann_mt(ann, n_threads, mini_size);
+		kann_train_fnn1(ann, lr, mini_size, max_epoch, max_drop_streak, frac_val, in->n_row, in->x, out->x);
+		if (out_fn) kann_save(out_fn, ann);
+		kann_data_free(out);
+	} else { // apply
+		int num_correct_classifications = 0;
+		int n_out;
+		kann_switch(ann, 0);
+		n_out = kann_dim_out(ann);
+
+		int number_of_images_to_process = (NUM_TEST_IMAGES < in->n_row)? NUM_TEST_IMAGES : in->n_row;
+#if USE_HDMI_DISPLAY
+		int number_of_images_on_screen = images_per_row * images_per_col;
+		number_of_images_to_process = (number_of_images_to_process < number_of_images_on_screen)? number_of_images_to_process : number_of_images_on_screen;
+#endif
+		printf("[INFO] Starting classification of %d test images...\n", number_of_images_to_process);
+
+#if ECE695R
+		kad_quantize_bits = QUANT_BITS;
+#endif
+		if (kad_quantize_bits > 0) {
+			printf("[QUANT] Parameterized integer kernel enabled for %d-bit quantization (Option A)\n", kad_quantize_bits);
+		} else {
+			printf("[QUANT] Floating-point baseline (FP32)\n");
+		}
+
+#if ECE695R
+		kad_prof_reset();
+		t_begin = ece695r_timer_read();
+#endif
+
+#if USE_HDMI_DISPLAY
+		for (image_col = 0; image_col < images_per_col; image_col++) {
+			for (image_row = 0; image_row < images_per_row; image_row++) {
+				const float *y;
+				int image_index = (image_col * images_per_row) + image_row;
+				if (number_of_images_to_process <= image_index) break;
+				y = kann_apply1(ann, in->x[image_index]); // in->x[i]: each image as an array of float
+				int golden = in->rname[image_index][strlen(in->rname[image_index])-1] - '0'; // golden label parsed from in->rname[i]
+				int inferred = 0; // class which has the max score
+				float max = y[0];
+				for (j = 1; j < n_out; j++) {
+					if (y[j] > max) {
+						inferred = j;
+						max = y[j];
+					}
+				}
+				if (golden == inferred) num_correct_classifications++;
+				printf("[INFO] Image[%d] classified as %d (should be %d)\n", image_index, inferred, golden);
+				video_draw_label(image_row, image_col, 1, 'P', inferred,
+						inferred != golden ? 255 : 0,
+						inferred == golden ? 255 : 0, 0);
+			}
+		}
+#else
+		for (i = 0; i < number_of_images_to_process; i++) {
+			const float *y;
+			y = kann_apply1(ann, in->x[i]); // in->x[i]: each image as an array of float
+			int golden = in->rname[i][strlen(in->rname[i])-1] - '0'; // golden label parsed from in->rname[i]
+			int inferred = 0; // class which has the max score
+			float max = y[0];
+			for (j = 1; j < n_out; j++) {
+				if (y[j] > max) {
+					inferred = j;
+					max = y[j];
+				}
+			}
+			if (golden == inferred) num_correct_classifications++;
+			printf("[INFO] Image[%d] classified as %d (should be %d)\n", i, inferred, golden);
+		}
+#endif
+
+#if ECE695R
+		t_end = ece695r_timer_read();
+#endif
+		printf("[RESULT] %d out of %d images (%0.2f%%) classified correctly\n", num_correct_classifications, number_of_images_to_process, (float) num_correct_classifications / (float) number_of_images_to_process * 100.0f);
+
+#if ECE695R
+		ece695r_timer_report("inference", t_end - t_begin);
+		kad_prof_print_summary();
+		fflush(stdout);
+#endif
+	}
+
+	kann_delete(ann);
+	kann_data_free(in);
+#if ECE695R
+	/* The display keeps scanning DDR after main() returns, so the last
+	   predictions stay on screen. Disabling the write-back D-cache flushes
+	   it first (microblaze_disable_dcache calls microblaze_flush_dcache),
+	   which both pushes out anything still dirty and stops stale lines
+	   landing on the next program the debugger downloads. */
+	Xil_DCacheDisable();
+	Xil_ICacheDisable();
+#endif
+	return 0;
+}

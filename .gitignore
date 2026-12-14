@@ -1,0 +1,21 @@
+# Vitis / Vivado generated files
+build/
+_ide/
+.Xil/
+.cache/
+.theia/
+logs/
+compile_commands.json
+*.log
+*.jou
+*.str
+*.o
+*.elf
+*.elf.size
+
+# Vivado run directories
+*.runs/
+*.gen/
+*.hw/
+*.sim/
+*.ip_user_files/
