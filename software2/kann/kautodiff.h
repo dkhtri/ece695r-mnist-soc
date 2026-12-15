@@ -235,6 +235,7 @@ extern kad_op_f kad_op_list[KAD_MAX_OP];
 extern char *kad_op_name[KAD_MAX_OP];
 extern unsigned long long (*kad_clock)(void);
 extern unsigned long long kad_op_ticks[KAD_MAX_OP];
+extern int kad_quant_bits; /* 0: FP32; 2..16: cmul and conv2d inputs and weights */
 
 static inline int kad_len(const kad_node_t *p) /* calculate the size of p->x */
 {

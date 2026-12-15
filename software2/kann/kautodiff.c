@@ -547,6 +547,38 @@ static void kad_propagate_marks(int n, kad_node_t **a)
 unsigned long long (*kad_clock)(void) = 0;
 unsigned long long kad_op_ticks[KAD_MAX_OP];
 
+/*
+ * Post-training quantization, simulated: round a kernel's input and weights to
+ * signed kad_quant_bits integers (one symmetric scale per tensor), convert
+ * back to float, and run the unchanged kernel on them. The originals are
+ * restored afterwards. Biases stay FP32.
+ */
+int kad_quant_bits = 0;
+
+static void kad_forward_quant(kad_node_t *p)
+{
+	float *keep[2];
+	int i, j, qmax = (1 << (kad_quant_bits - 1)) - 1;
+	for (i = 0; i < 2; ++i) { /* child 0: input, child 1: weights */
+		kad_node_t *c = p->child[i];
+		int len = kad_len(c);
+		float max = 0.0f, scale;
+		keep[i] = c->x;
+		c->x = (float*)malloc(len * sizeof(float));
+		assert(c->x);
+		for (j = 0; j < len; ++j)
+			if (fabsf(keep[i][j]) > max) max = fabsf(keep[i][j]);
+		scale = max > 0.0f? max / qmax : 1.0f;
+		for (j = 0; j < len; ++j)
+			c->x[j] = rintf(keep[i][j] / scale) * scale;
+	}
+	kad_op_list[p->op](p, KAD_FORWARD);
+	for (i = 0; i < 2; ++i) {
+		free(p->child[i]->x);
+		p->child[i]->x = keep[i];
+	}
+}
+
 void kad_eval_marked(int n, kad_node_t **a)
 {
 	int i;
@@ -554,7 +586,10 @@ void kad_eval_marked(int n, kad_node_t **a)
 	for (i = 0; i < n; ++i)
 		if (a[i]->n_child && a[i]->tmp > 0) {
 			unsigned long long t0 = kad_clock? kad_clock() : 0;
-			kad_op_list[a[i]->op](a[i], KAD_FORWARD);
+			if (kad_quant_bits && (a[i]->op == 3 || a[i]->op == 16)) /* cmul, conv2d */
+				kad_forward_quant(a[i]);
+			else
+				kad_op_list[a[i]->op](a[i], KAD_FORWARD);
 			if (kad_clock) kad_op_ticks[a[i]->op] += kad_clock() - t0;
 		}
 	for (i = 0; i < n; ++i) a[i]->tmp = 0;
