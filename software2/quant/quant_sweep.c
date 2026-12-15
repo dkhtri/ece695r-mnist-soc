@@ -15,6 +15,8 @@
 #include "kann_data.h"
 
 #define MAX_NODES 64
+#define STATIC_INT8 (-1) /* integer kernels, static scales */
+#define NUM_CALIB 10
 
 static int argmax(const float *y, int n)
 {
@@ -26,7 +28,7 @@ static int argmax(const float *y, int n)
 
 int main(int argc, char *argv[])
 {
-	static const int sweep[] = { 0, 16, 12, 10, 8, 7, 6, 5, 4, 3, 2 };
+	static const int sweep[] = { 0, 16, 12, 10, 8, 7, 6, 5, 4, 3, 2, STATIC_INT8 };
 	int s, i, j, k, n_out;
 	kann_t *ref, *ann; /* FP32 reference and the quantized copy */
 	kann_data_t *in;
@@ -56,13 +58,21 @@ int main(int argc, char *argv[])
 		double sum_abs = 0.0, max_abs = 0.0;
 		double err2[MAX_NODES] = {0}, ref2[MAX_NODES] = {0};
 
-		for (i = 0; i < in->n_row; ++i) {
+		/* the static row calibrates on the first images and is scored on the rest */
+		int first = sweep[s] == STATIC_INT8? NUM_CALIB : 0, used = in->n_row - first;
+		if (sweep[s] == STATIC_INT8) {
+			kad_quant_bits = 0, kad_int8 = 1;
+			for (i = 0; i < NUM_CALIB; ++i) kann_apply1(ann, in->x[i]);
+		}
+
+		for (i = first; i < in->n_row; ++i) {
 			const float *y0, *y;
 			int label = in->rname[i][strlen(in->rname[i]) - 1] - '0';
 
-			kad_quant_bits = 0;
+			kad_quant_bits = 0, kad_int8 = 0;
 			y0 = kann_apply1(ref, in->x[i]);
-			kad_quant_bits = sweep[s];
+			if (sweep[s] == STATIC_INT8) kad_int8 = 2;
+			else kad_quant_bits = sweep[s];
 			y = kann_apply1(ann, in->x[i]);
 
 			correct += argmax(y, n_out) == label;
@@ -83,21 +93,23 @@ int main(int argc, char *argv[])
 			}
 		}
 
-		if (sweep[s]) printf("%4d", sweep[s]);
+		if (sweep[s] == STATIC_INT8) printf("int8s");
+		else if (sweep[s]) printf("%4d", sweep[s]);
 		else printf("FP32");
-		printf("  %7.2f%%  %16d  %12.3e  %11.3e ", 100.0 * correct / in->n_row, differ,
-				sum_abs / ((double)in->n_row * n_out), max_abs);
+		printf("  %7.2f%%  %16d  %12.3e  %11.3e ", 100.0 * correct / used, differ,
+				sum_abs / ((double)used * n_out), max_abs);
 		for (k = 0; k < ann->n; ++k)
 			if (ann->v[k]->op == 3 || ann->v[k]->op == 16)
 				printf(" %s=%.3f%%", kad_op_name[ann->v[k]->op], 100.0 * sqrt(err2[k] / ref2[k]));
 		printf("\n");
 
 		if (!csv) continue;
-		fprintf(csv, "%s,%d,", argv[4], in->n_row);
-		if (sweep[s]) fprintf(csv, "%d", sweep[s]);
+		fprintf(csv, "%s,%d,", argv[4], used);
+		if (sweep[s] == STATIC_INT8) fprintf(csv, "int8s");
+		else if (sweep[s]) fprintf(csv, "%d", sweep[s]);
 		else fprintf(csv, "FP32");
-		fprintf(csv, ",%.2f,%d,%.3e,%.3e", 100.0 * correct / in->n_row, differ,
-				sum_abs / ((double)in->n_row * n_out), max_abs);
+		fprintf(csv, ",%.2f,%d,%.3e,%.3e", 100.0 * correct / used, differ,
+				sum_abs / ((double)used * n_out), max_abs);
 		/* two conv2d columns, then two cmul columns; empty if the model has none */
 		for (j = 0; j < 2; ++j) {
 			int op = j == 0? 16 : 3, found = 0;

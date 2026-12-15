@@ -18,6 +18,8 @@
 #include "ece695r/ece695r_files.h"
 #include "xil_cache.h"
 #define USE_HDMI_DISPLAY 1
+#define USE_INT8 1     /* 0: FP32 baseline */
+#define NUM_CALIB 10   /* images used to fix the static INT8 scales */
 #define DCACHE_ON 1    /* 0: rerun without the D-cache to see which kernels are memory-bound */
 /* Golden reference: classes predicted by the x86 host build (-DECE695R=0) of this C code. */
 static const char golden_ref[] =
@@ -182,6 +184,15 @@ int main(int argc, char *argv[])
 
 #if ECE695R
 		kad_clock = ece695r_timer_read; /* turn on per-kernel profiling */
+#if USE_INT8
+		/* Fix the static scales on the first images; the weights are quantized here, once. */
+		t0 = ece695r_timer_read();
+		kad_int8 = 1;
+		for (i = 0; i < NUM_CALIB; i++) kann_apply1(ann, in->x[i]);
+		kad_int8 = 2;
+		unsigned long long t_calib = ece695r_timer_read() - t0;
+		memset(kad_op_ticks, 0, sizeof(kad_op_ticks)); /* do not count calibration */
+#endif
 		t_begin = ece695r_timer_read();
 #endif
 
@@ -236,8 +247,19 @@ int main(int argc, char *argv[])
 
 #if ECE695R
 		ece695r_timer_report("inference", t_end - t_begin);
+#if USE_INT8
+		ece695r_timer_report("calibration (includes weight quantization)", t_calib);
+#endif
+		/* The timer starts at zero before the model is loaded, so t_end is the whole run:
+		   loading, drawing, calibration and weight quantization, and the inference loop. */
+		ece695r_timer_report("end to end", t_end);
 		ece695r_timer_report("compute (kann_apply1)", t_apply);
 		ece695r_timer_breakdown(kad_op_name, kad_op_ticks, KAD_MAX_OP, t_apply);
+#if USE_INT8
+		printf("[INFO] INT8 phases inside cmul and conv2d:\n");
+		ece695r_timer_report(kad_q_name[0], kad_q_ticks[0]);
+		ece695r_timer_breakdown(kad_q_name + 1, kad_q_ticks + 1, 3, t_apply);
+#endif
 		printf("[CHECK] %s: %d of %d predictions differ from the golden reference\n",
 				mismatches? "FAIL" : "PASS", mismatches, number_of_images_to_process);
 #endif

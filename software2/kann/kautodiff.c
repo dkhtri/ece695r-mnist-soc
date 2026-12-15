@@ -579,15 +579,140 @@ static void kad_forward_quant(kad_node_t *p)
 	}
 }
 
-void kad_eval_marked(int n, kad_node_t **a)
+/*
+ * Stage 1 INT8: the CPU quantizes, the MACs are integer (INT8 in, INT32 out),
+ * the CPU converts the result back. Scales are static: one per tensor, the
+ * input's taken from the largest value seen during calibration. Weights are
+ * quantized once and kept.
+ */
+#define KAD_MAX_Q 8 /* cmul and conv2d nodes in one graph */
+
+int kad_int8 = 0;
+unsigned long long kad_q_ticks[4];
+char *kad_q_name[4] = { "quantize weights (once)", "quantize inputs (CPU)", "int8 MACs", "convert outputs (CPU)" };
+static float kad_q_max[KAD_MAX_Q]; /* calibrated input maxima */
+static struct { const kad_node_t *node; int8_t *w; float scale; } kad_qw[KAD_MAX_Q];
+
+static unsigned long long kad_now(void) { return kad_clock? kad_clock() : 0; }
+
+static float kad_max_abs(int n, const float *x)
 {
 	int i;
+	float max = 0.0f;
+	for (i = 0; i < n; ++i)
+		if (fabsf(x[i]) > max) max = fabsf(x[i]);
+	return max;
+}
+
+static inline int8_t kad_to_int8(float v, float inv_scale)
+{
+	float r = rintf(v * inv_scale);
+	return r > 127.0f? 127 : r < -127.0f? -127 : (int8_t)r; /* clip */
+}
+
+/* The part an accelerator replaces. */
+static int32_t kad_dot_int8(int n, const int8_t *x, const int8_t *y)
+{
+	int i;
+	int32_t s = 0;
+	for (i = 0; i < n; ++i) s += x[i] * y[i];
+	return s;
+}
+
+static void kad_int8_weights(kad_node_t *p, int k)
+{
+	kad_node_t *w = p->child[1];
+	int i, len = kad_len(w);
+	unsigned long long t0 = kad_now();
+	float max, inv;
+	if (kad_qw[k].node == p) return; /* already done */
+	free(kad_qw[k].w);
+	kad_qw[k].w = (int8_t*)malloc(len);
+	assert(kad_qw[k].w);
+	max = kad_max_abs(len, w->x);
+	kad_qw[k].scale = max > 0.0f? max / 127.0f : 1.0f;
+	inv = 1.0f / kad_qw[k].scale;
+	if (p->op == 3) { /* cmul */
+		for (i = 0; i < len; ++i) kad_qw[k].w[i] = kad_to_int8(w->x[i], inv);
+	} else { /* conv2d: rotate each kernel by 180 degrees, as KANN does, and put channels last */
+		int co, ci, j, n_ci = w->d[1], n_k = w->d[2] * w->d[3];
+		for (co = 0; co < w->d[0]; ++co)
+			for (ci = 0; ci < n_ci; ++ci)
+				for (j = 0; j < n_k; ++j)
+					kad_qw[k].w[(co * n_k + j) * n_ci + ci] = kad_to_int8(w->x[(co * n_ci + ci) * n_k + n_k - 1 - j], inv);
+	}
+	kad_qw[k].node = p;
+	kad_q_ticks[0] += kad_now() - t0;
+}
+
+static void kad_forward_int8(kad_node_t *p, int k)
+{
+	kad_node_t *q = p->child[0], *w = p->child[1];
+	int i, n_in = kad_len(q), n_out = kad_len(p);
+	float scale, inv;
+	int8_t *x;
+	int32_t *acc;
+	unsigned long long t0, t1, t2;
+
+	assert(k < KAD_MAX_Q && q->d[0] == 1); /* one image at a time */
+	kad_int8_weights(p, k);
+	if (kad_int8 == 1) { /* calibrate */
+		float max = kad_max_abs(n_in, q->x);
+		if (max > kad_q_max[k]) kad_q_max[k] = max;
+		kad_op_list[p->op](p, KAD_FORWARD);
+		return;
+	}
+	scale = kad_q_max[k] > 0.0f? kad_q_max[k] / 127.0f : 1.0f;
+	inv = 1.0f / scale;
+	x = (int8_t*)malloc(n_in);
+	acc = (int32_t*)calloc(n_out, sizeof(int32_t));
+	assert(x && acc);
+
+	t0 = kad_now();
+	if (p->op == 3) {
+		for (i = 0; i < n_in; ++i) x[i] = kad_to_int8(q->x[i], inv);
+	} else { /* NCHW to channels-last */
+		int c, j, n_c = q->d[1], n_hw = q->d[2] * q->d[3];
+		for (c = 0; c < n_c; ++c)
+			for (j = 0; j < n_hw; ++j)
+				x[j * n_c + c] = kad_to_int8(q->x[c * n_hw + j], inv);
+	}
+
+	t1 = kad_now();
+	if (p->op == 3) {
+		for (i = 0; i < n_out; ++i) acc[i] = kad_dot_int8(n_in, x, kad_qw[k].w + i * n_in);
+	} else {
+		conv_conf_t *aux = (conv_conf_t*)p->ptr;
+		int co, kh, oh, ow, m = w->d[3] * w->d[1];
+		assert(!aux[0].pad[0] && !aux[0].pad[1] && !aux[1].pad[0] && !aux[1].pad[1]); /* no padding */
+		for (co = 0; co < w->d[0]; ++co)
+			for (kh = 0; kh < w->d[2]; ++kh)
+				for (oh = 0; oh < p->d[2]; ++oh)
+					for (ow = 0; ow < p->d[3]; ++ow)
+						acc[(co * p->d[2] + oh) * p->d[3] + ow] += kad_dot_int8(m,
+								x + ((oh * aux[0].stride + kh) * q->d[3] + ow * aux[1].stride) * q->d[1],
+								kad_qw[k].w + (co * w->d[2] + kh) * m);
+	}
+
+	t2 = kad_now();
+	for (i = 0; i < n_out; ++i) p->x[i] = acc[i] * (scale * kad_qw[k].scale);
+	kad_q_ticks[1] += t1 - t0;
+	kad_q_ticks[2] += t2 - t1;
+	kad_q_ticks[3] += kad_now() - t2;
+	free(x); free(acc);
+}
+
+void kad_eval_marked(int n, kad_node_t **a)
+{
+	int i, k = 0; /* k numbers the cmul and conv2d nodes */
 	kad_propagate_marks(n, a);
 	for (i = 0; i < n; ++i)
 		if (a[i]->n_child && a[i]->tmp > 0) {
 			unsigned long long t0 = kad_clock? kad_clock() : 0;
 			if (kad_quant_bits && (a[i]->op == 3 || a[i]->op == 16)) /* cmul, conv2d */
 				kad_forward_quant(a[i]);
+			else if (kad_int8 && (a[i]->op == 3 || a[i]->op == 16))
+				kad_forward_int8(a[i], k++);
 			else
 				kad_op_list[a[i]->op](a[i], KAD_FORWARD);
 			if (kad_clock) kad_op_ticks[a[i]->op] += kad_clock() - t0;
