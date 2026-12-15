@@ -18,7 +18,8 @@
 #include "ece695r/ece695r_files.h"
 #include "xil_cache.h"
 #define USE_HDMI_DISPLAY 1
-#define USE_INT8 0     /* 0: FP32 baseline */
+#define USE_ACCEL 1    /* 1: dense layers on the FPGA accelerator (needs USE_INT8 1) */
+#define USE_INT8 1     /* 0: FP32 baseline */
 #define NUM_CALIB 10   /* images used to fix the static INT8 scales */
 #define DCACHE_ON 1    /* 0: rerun without the D-cache to see which kernels are memory-bound */
 /* Golden reference: classes predicted by the x86 host build (-DECE695R=0) of this C code. */
@@ -184,6 +185,7 @@ int main(int argc, char *argv[])
 
 #if ECE695R
 		kad_clock = ece695r_timer_read; /* turn on per-kernel profiling */
+		kad_accel = USE_ACCEL;
 #if USE_INT8
 		/* Fix the static scales on the first images; the weights are quantized here, once. */
 		t0 = ece695r_timer_read();
@@ -260,6 +262,9 @@ int main(int argc, char *argv[])
 		printf("[INFO] INT8 phases inside cmul and conv2d:\n");
 		ece695r_timer_report(kad_q_name[0], kad_q_ticks[0]);
 		ece695r_timer_breakdown(kad_q_name + 1, kad_q_ticks + 1, 3, t_apply);
+#endif
+#if USE_ACCEL
+		printf("[ACCEL] %d dense layers fell back to the CPU, %d outputs differed from the CPU\n", kad_accel_fail, kad_accel_bad);
 #endif
 		printf("[CHECK] %s: %d of %d predictions differ from the golden reference\n",
 				mismatches? "FAIL" : "PASS", mismatches, number_of_images_to_process);

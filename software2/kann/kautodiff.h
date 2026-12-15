@@ -238,6 +238,10 @@ extern unsigned long long kad_op_ticks[KAD_MAX_OP];
 extern int kad_quant_bits; /* 0: FP32; 2..16: cmul and conv2d inputs and weights */
 /* Integer INT8 cmul and conv2d with static scales: 0 off, 1 calibrate (runs FP32), 2 run INT8 */
 extern int kad_int8;
+/* 1: run the INT8 cmul dot products on the FPGA accelerator (MicroBlaze only); failures fall back to the CPU */
+extern int kad_accel;
+extern int kad_accel_fail;
+extern int kad_accel_bad;
 extern unsigned long long kad_q_ticks[4];
 extern char *kad_q_name[4];
 

@@ -13,10 +13,10 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | INT8 integer kernels with static scales (stage 1) | Implemented, board timings not recorded here |
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
-| Block design with DMA and accelerator | Builds with timing met in a copy (`project_1`); not yet applied to `hardware/soc` |
-| Software driver for the accelerator | Not started |
+| Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz |
+| Software driver for the accelerator | Written (polling), compiles, not yet run on the board |
 
-Platform: Spartan-7 `xc7s50`, classic MicroBlaze at 100 MHz with FPU and 32 KB data cache, Vivado and Vitis 2023.2.
+Platform: Spartan-7 `xc7s50`, classic MicroBlaze with FPU (100 MHz for the baseline results; 89.888 MHz in the accelerator build) and 32 KB data cache, Vivado and Vitis 2023.2.
 
 ## Changes
 
@@ -194,7 +194,7 @@ vitis-run --mode hls --package --config hls_config.cfg --work_dir build
 
 [hardware/add_accel.tcl](../hardware/add_accel.tcl) adds `mac_dense_0`, `axi_dma_0` and `axi_intc_0` to the block design, turns on MicroBlaze interrupts, widens the SmartConnect to 6 slaves and 8 masters, and pins the accelerator at 0x44A10000. [hardware/build_accel.tcl](../hardware/build_accel.tcl) runs implementation to bitstream, fails if WNS is negative, and exports the `.xsa` and `system_bd.tcl`.
 
-The scripts were tested on a copy of the project, imported as `~/project_1`. The real `hardware/soc` project is unchanged and the scripts have not yet run on it. A first synthesis in `project_1` was killed for lack of memory (8 parallel jobs next to the GUI); a rerun with 2 jobs finished.
+The scripts were first tested on a copy of the project, imported as `~/project_1`, and then applied to the real `hardware/soc` project. A first synthesis in `project_1` was killed for lack of memory (8 parallel jobs next to the GUI); a rerun with 2 jobs finished.
 
 | Address | Block |
 | --- | --- |
@@ -203,26 +203,56 @@ The scripts were tested on a copy of the project, imported as `~/project_1`. The
 | 0x44A10000 | `mac_dense` control |
 | 0x80000000 | DDR, visible to the DMA |
 
-Implementation results from `project_1`, read from the Vivado reports:
+### Timing closure on the real project
 
-| Metric | Result |
-| --- | --- |
-| Bitstream | `system_wrapper.bit` written |
-| WNS / WHS | +0.058 ns / +0.016 ns, same WNS as the baseline |
-| Failing endpoints | 0 of 107,747 |
-| Constraints | All user specified timing constraints are met |
+| Build | CPU clock | WNS | Result |
+| --- | --- | --- | --- |
+| `project_1` copy, default directives | 100 MHz | +0.058 ns | Met |
+| `hardware/soc`, default directives | 100 MHz | -0.151 ns, 9 endpoints | Failed |
+| `hardware/soc`, `ExtraTimingOpt` placement, `Explore` routing, `phys_opt` | 100 MHz | -0.162 ns, 6 endpoints | Failed |
+| `hardware/soc`, clock lowered | 89.888 MHz | **+0.157 ns** (WHS +0.010 ns, 0 of 107,707 endpoints failing) | **Met** |
+
+- The failures were in the original logic, not in the accelerator: the DDR memory controller calibration (-0.151 ns) in the first run, and the MicroBlaze MMU/TLB paths (-0.162 ns) in the second. At 83% LUT use the placement is crowded, so existing marginal paths tipped over.
+- Requesting exactly 90 MHz made the clock wizard move its VCO to 990 MHz, which shifted the DDR clocks to 198 and 330 MHz and the HDMI clocks to 24.75 and 123.75 MHz. That build was not used.
+- Requesting 89.888 MHz keeps the VCO at 1000 MHz (divide 11.125). The other outputs stay at 200, 333.333, 25 and 125 MHz.
+- The CPU, DMA, accelerator, interrupt controller and other peripherals all run on `clk_out1`, so the whole system is at 89.888 MHz.
+- Reports: [results/accel_build_reports_90MHz.txt](../results/accel_build_reports_90MHz.txt) (real project) and [results/accel_build_reports_100MHz_project_1.txt](../results/accel_build_reports_100MHz_project_1.txt).
+
+### Utilization
 
 | Resource | Baseline | With accelerator | Available | Used |
 | --- | --- | --- | --- | --- |
-| Slice LUTs | 20,506 | 27,196 | 32,600 | 83.4% |
-| Slice registers | not recorded | 33,139 | 65,200 | 50.8% |
+| Slice LUTs | 20,506 | 27,182 | 32,600 | 83.4% |
+| Slice registers | not recorded | 33,139 (`project_1`) | 65,200 | 50.8% |
 | Block RAM tiles | not recorded | 33.5 | 75 | 44.7% |
 | DSPs | 7 | 15 | 120 | 12.5% |
 
 - About 5,400 LUTs remain. The accelerator, DMA, larger SmartConnect and interrupt controller add about 6,700 LUTs, well above the 1,027 LUT HLS estimate for the kernel alone.
 - DSPs rose by 8, matching the 8 MAC lanes.
-- Slack is thin (0.058 ns), so a faster clock or a wider accelerator is unlikely to fit.
+- A faster clock or a wider accelerator is unlikely to fit.
 - The log shows CRITICAL WARNINGs from the course `Urbana.xdc` (lines 12, 54, 55: `set_property expects at least one object`). They come from that file, not from these changes. Check that the baseline build log shows the same ones.
+
+### Consequences for the software
+
+- **Baselines must be rerun.** The FP32 and INT8 board results in `results/` were measured at 100 MHz. Compare the accelerator against FP32 and INT8 runs on the 89.888 MHz bitstream.
+- The timer reads `XPAR_XTMRCTR_0_CLOCK_FREQUENCY`, so millisecond values follow the new clock once the Vitis platform is regenerated from the new `.xsa`.
+- The exported `hardware/soc/system_wrapper.xsa` has no bitstream. Program the board with `hardware/soc/soc.runs/impl_1/system_wrapper.bit` separately.
+
+## Software driver (phase 3, 15 December 2026)
+
+`USE_ACCEL` in `mlp.c` and `mnist-cnn.c` (default 0, needs `USE_INT8 1`) sets `kad_accel`. When it is on, `kad_forward_int8()` in `kann/kautodiff.c` sends each `cmul` (dense) layer to the accelerator through `kad_dense_accel()`. `conv2d` still runs on the CPU.
+
+Per dense layer:
+1. Flush the quantized input from the D-cache, and flush the result buffer.
+2. Write `n_in` and `n_out` to the accelerator and start it.
+3. Arm the DMA S2MM channel on an aligned 128-word result buffer.
+4. Send the input vector on MM2S, wait, then send all weight rows as a second transfer.
+5. Wait for S2MM done, invalidate the result buffer and copy the INT32 sums out.
+
+- Weights are flushed from the cache once, when they are quantized.
+- The code writes the DMA and accelerator registers directly, at 0x41E00000 and 0x44A10000, so it doesn't depend on the regenerated BSP's `xparameters.h` names. Completion is polled. The interrupt controller is wired in hardware but not used yet.
+- If a transfer fails or times out, that layer falls back to the CPU and `kad_accel_fail` counts it. The `[ACCEL]` line prints the count, so a silent fallback is visible. The golden check still checks the outputs.
+- Compiled with `mb-gcc` (only the existing warnings). Not yet run on the board.
 
 ## Accelerator plan
 
@@ -255,11 +285,12 @@ Before the accelerator was added (the result with it is in the phase 2 section):
 | BRAM36 | 26 of 75 | 49 |
 | DSP | 7 of 120 | 113 |
 
-Timing slack at 100 MHz is 0.058 ns, so a faster clock is unlikely without further work. DMA and interconnect also use the free LUTs.
+Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnect also use the free LUTs.
 
 ## Open items
 
-- [ ] Apply `add_accel.tcl` and `build_accel.tcl` to `hardware/soc` after committing.
+- [ ] Rerun FP32 and INT8 baselines at 89.888 MHz.
+- [ ] Commit the hardware changes and `results/`.
 - [ ] Write the MicroBlaze driver (cache flush and invalidate, DMA, interrupt) and update the Vitis platform from the new `.xsa`.
 - [ ] Record FP32 and INT8 board timings.
 - [ ] Add power-of-two scales to the sweep.
