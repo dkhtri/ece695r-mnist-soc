@@ -28,6 +28,8 @@ set_property -dict [list \
     CONFIG.c_mm2s_burst_size 256] [get_bd_cells axi_dma_0]
 set_property CONFIG.C_USE_INTERRUPT 1 [get_bd_cells microblaze_0]   ;# standard interrupts
 set_property -dict [list CONFIG.NUM_SI 6 CONFIG.NUM_MI 8] [get_bd_cells axi_smc]
+# 100 MHz fails timing at 83% LUT use. 89.888 MHz (1000 MHz VCO / 11.125) keeps the other clocks exact.
+set_property CONFIG.CLKOUT1_REQUESTED_OUT_FREQ 89.888 [get_bd_cells clk_wiz_0]
 
 # The DMA reads and writes DDR through the SmartConnect
 connect_bd_intf_net [get_bd_intf_pins axi_dma_0/M_AXI_MM2S] [get_bd_intf_pins axi_smc/S04_AXI]

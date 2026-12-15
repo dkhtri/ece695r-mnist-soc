@@ -696,6 +696,27 @@ static int kad_dense_accel(int n_in, int n_out, const int8_t *x, const int8_t *w
 	memcpy(acc, kad_acc_out, n_out * sizeof(int32_t));
 	return 0;
 }
+
+/*
+ * INT8 conv2d (no padding) as one dense call per output position: the input patch (kh, kw, ci),
+ * copied to a buffer, is x, and the n_co filters, already stored in that order, are the weight
+ * rows. acc is n_co x oh x ow, as in kad_forward_int8().
+ */
+static int8_t kad_patch[4608] __attribute__((aligned(32)));
+static int kad_conv_accel(int n_co, int n_kh, int m, int n_oh, int n_ow, int w_in, int n_ci, int s_h, int s_w,
+		const int8_t *x, const int8_t *w, int32_t *acc)
+{
+	int32_t out[ACC_MAX_OUT];
+	int oh, ow, kh, co;
+	for (oh = 0; oh < n_oh; ++oh)
+		for (ow = 0; ow < n_ow; ++ow) {
+			for (kh = 0; kh < n_kh; ++kh) /* one row of the patch: kw x ci bytes, contiguous */
+				memcpy(kad_patch + kh * m, x + ((oh * s_h + kh) * w_in + ow * s_w) * n_ci, m);
+			if (kad_dense_accel(n_kh * m, n_co, kad_patch, w, out)) return -1;
+			for (co = 0; co < n_co; ++co) acc[(co * n_oh + oh) * n_ow + ow] = out[co];
+		}
+	return 0;
+}
 #endif
 
 static void kad_int8_weights(kad_node_t *p, int k)
@@ -721,7 +742,7 @@ static void kad_int8_weights(kad_node_t *p, int k)
 					kad_qw[k].w[(co * n_k + j) * n_ci + ci] = kad_to_int8(w->x[(co * n_ci + ci) * n_k + n_k - 1 - j], inv);
 	}
 #ifdef __MICROBLAZE__
-	if (p->op == 3) kad_flush(kad_qw[k].w, len); /* the DMA reads these */
+	kad_flush(kad_qw[k].w, len); /* the DMA reads these */
 #endif
 	kad_qw[k].node = p;
 	kad_q_ticks[0] += kad_now() - t0;
@@ -797,7 +818,24 @@ static void kad_forward_int8(kad_node_t *p, int k)
 	} else {
 		conv_conf_t *aux = (conv_conf_t*)p->ptr;
 		int co, kh, oh, ow, m = w->d[3] * w->d[1];
+#ifdef __MICROBLAZE__
+		int32_t *hw = 0; /* accelerator result: acc itself, or a separate buffer in verify mode */
+		int n_k = w->d[2] * m; /* one patch: kh x kw x ci */
+#endif
 		assert(!aux[0].pad[0] && !aux[0].pad[1] && !aux[1].pad[0] && !aux[1].pad[1]); /* no padding */
+#ifdef __MICROBLAZE__
+		if (kad_accel && (n_k & 7) == 0 && n_k <= 4608 && w->d[0] <= ACC_MAX_OUT) { /* the first conv (9 values) stays on the CPU */
+			hw = kad_accel == 2? (int32_t*)malloc(n_out * sizeof(int32_t)) : acc;
+			if (!hw || kad_conv_accel(w->d[0], w->d[2], m, p->d[2], p->d[3], q->d[3], q->d[1],
+					aux[0].stride, aux[1].stride, x, kad_qw[k].w, hw)) {
+				++kad_accel_fail;
+				if (hw != acc) free(hw);
+				hw = 0;
+				memset(acc, 0, n_out * sizeof(int32_t));
+			}
+		}
+		if (hw != acc) /* CPU: no accelerator, or verify */
+#endif
 		for (co = 0; co < w->d[0]; ++co)
 			for (kh = 0; kh < w->d[2]; ++kh)
 				for (oh = 0; oh < p->d[2]; ++oh)
@@ -805,6 +843,14 @@ static void kad_forward_int8(kad_node_t *p, int k)
 						acc[(co * p->d[2] + oh) * p->d[3] + ow] += kad_dot_int8(m,
 								x + ((oh * aux[0].stride + kh) * q->d[3] + ow * aux[1].stride) * q->d[1],
 								kad_qw[k].w + (co * w->d[2] + kh) * m);
+#ifdef __MICROBLAZE__
+		if (hw && hw != acc) { /* verify: count differences, keep the CPU result */
+			for (i = 0; i < n_out; ++i)
+				if (hw[i] != acc[i] && kad_accel_bad++ < 8)
+					printf("[ACCEL] conv2d n_in %d out %d: hw %ld cpu %ld\n", n_k, i, (long)hw[i], (long)acc[i]);
+			free(hw);
+		}
+#endif
 	}
 
 	t2 = kad_now();

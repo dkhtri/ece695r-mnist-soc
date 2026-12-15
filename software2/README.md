@@ -10,11 +10,11 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | Golden-reference self-check | Implemented |
 | D-cache on/off experiment | Switch implemented, comparison not recorded here |
 | Precision sweep (inference only) | Done on the host, results below |
-| INT8 integer kernels with static scales (stage 1) | Implemented, board timings not recorded here |
+| INT8 integer kernels with static scales (stage 1) | Implemented and measured on the board |
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
 | Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz |
-| Software driver for the accelerator | Written (polling), compiles, not yet run on the board |
+| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and `conv2d` accelerated. Total compute vs FP32: MLP 4.3x, CNN 4.1x |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze with FPU (100 MHz for the baseline results; 89.888 MHz in the accelerator build) and 32 KB data cache, Vivado and Vitis 2023.2.
 
@@ -216,7 +216,7 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 - Requesting exactly 90 MHz made the clock wizard move its VCO to 990 MHz, which shifted the DDR clocks to 198 and 330 MHz and the HDMI clocks to 24.75 and 123.75 MHz. That build was not used.
 - Requesting 89.888 MHz keeps the VCO at 1000 MHz (divide 11.125). The other outputs stay at 200, 333.333, 25 and 125 MHz.
 - The CPU, DMA, accelerator, interrupt controller and other peripherals all run on `clk_out1`, so the whole system is at 89.888 MHz.
-- Reports: [results/accel_build_reports_90MHz.txt](../results/accel_build_reports_90MHz.txt) (real project) and [results/accel_build_reports_100MHz_project_1.txt](../results/accel_build_reports_100MHz_project_1.txt).
+- Reports: [results/builds/accel_build_reports_90MHz.txt](../results/builds/accel_build_reports_90MHz.txt) (real project) and [results/builds/accel_build_reports_100MHz_project_1.txt](../results/builds/accel_build_reports_100MHz_project_1.txt).
 
 ### Utilization
 
@@ -238,21 +238,106 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 - The timer reads `XPAR_XTMRCTR_0_CLOCK_FREQUENCY`, so millisecond values follow the new clock once the Vitis platform is regenerated from the new `.xsa`.
 - The exported `hardware/soc/system_wrapper.xsa` has no bitstream. Program the board with `hardware/soc/soc.runs/impl_1/system_wrapper.bit` separately.
 
-## Software driver (phase 3, 15 December 2026)
+## Software driver and board results (phase 3, 15 December 2026)
 
-`USE_ACCEL` in `mlp.c` and `mnist-cnn.c` (default 0, needs `USE_INT8 1`) sets `kad_accel`. When it is on, `kad_forward_int8()` in `kann/kautodiff.c` sends each `cmul` (dense) layer to the accelerator through `kad_dense_accel()`. `conv2d` still runs on the CPU.
+### Driver
 
-Per dense layer:
-1. Flush the quantized input from the D-cache, and flush the result buffer.
+`USE_ACCEL` in `mlp.c` and `mnist-cnn.c` (needs `USE_INT8 1`) sets `kad_accel`:
+
+| Value | Behaviour |
+| --- | --- |
+| 0 | All INT8 MACs on the CPU |
+| 1 | Dense (`cmul`) layers on the accelerator; `conv2d` stays on the CPU |
+| 2 | As 1, then every accelerator output is checked against the CPU and the CPU value is kept (debug only, timings not valid) |
+
+`kad_dense_accel()` in `kann/kautodiff.c` runs one dense layer:
+1. Write the quantized input and the result buffer back from the D-cache, then `mbar(1)`.
 2. Write `n_in` and `n_out` to the accelerator and start it.
-3. Arm the DMA S2MM channel on an aligned 128-word result buffer.
+3. Arm the DMA S2MM channel on the result buffer.
 4. Send the input vector on MM2S, wait, then send all weight rows as a second transfer.
 5. Wait for S2MM done, invalidate the result buffer and copy the INT32 sums out.
 
-- Weights are flushed from the cache once, when they are quantized.
-- The code writes the DMA and accelerator registers directly, at 0x41E00000 and 0x44A10000, so it doesn't depend on the regenerated BSP's `xparameters.h` names. Completion is polled. The interrupt controller is wired in hardware but not used yet.
-- If a transfer fails or times out, that layer falls back to the CPU and `kad_accel_fail` counts it. The `[ACCEL]` line prints the count, so a silent fallback is visible. The golden check still checks the outputs.
-- Compiled with `mb-gcc` (only the existing warnings). Not yet run on the board.
+- Weights are written back from the cache once, when they are quantized.
+- The registers are written directly at 0x41E00000 (DMA) and 0x44A10000 (accelerator). Completion is polled; the interrupt controller is wired in hardware but not used yet.
+- A failed or timed-out transfer falls back to the CPU and is counted in the `[ACCEL]` line.
+
+### Cache flush problem (had to be solved before any result was valid)
+
+The first board run was fast but wrong: 95 of 100 correct and `[CHECK] FAIL` with 5 differences from the golden reference ([results/mlp/mlp_hls_int8_fail.txt](../results/mlp/mlp_hls_int8_fail.txt)). The CPU INT8 path on the same images was 100% correct.
+
+| Step | Finding |
+| --- | --- |
+| Verify mode (`USE_ACCEL 2`) | 1,063 of 7,400 outputs differed. The 64→10 layer was wrong on every image; the 784→64 layer only on the first call. Wrong values were close to the right ones, so a few input bytes were stale, not a broken stream. |
+| Buffer addresses | All 8-byte aligned, so not a DMA alignment problem. |
+| `mbar(1)` after the flush | Fixed the first-call error in layer 1, not layer 2. |
+| `DCACHE_ON 0` | **0 of 7,400 outputs differed.** Accelerator, DMA and register sequence are correct; the fault is cache coherence. |
+| Retry the same call, then retry after `Xil_DCacheFlush()` | Layer 2: still 10 of 10 wrong on a plain retry, 0 wrong after the whole-cache flush. The range flush was not writing the data back. |
+| Disassembly of `libxilstandalone.a` | `microblaze_flush_dcache_range` loops while `line < last line`, so it **never writes back the last cache line** of the range. `microblaze_invalidate_dcache_range` loops while `offset > 0`, so it **never invalidates the first line**. |
+
+This explains every symptom. The last 8 bytes of the 64-byte layer-2 input sit in the skipped line, so the DMA read the previous image's values every time. For the 784-byte layer-1 input, the skipped bytes are bottom-right border pixels, which are 0 in almost every image, so only the first call (leftover heap data) was wrong. With the cache off nothing needs writing back, and `Xil_DCacheFlush()` uses a different routine.
+
+**Fix** (in `kautodiff.c`, no BSP change):
+- `kad_flush()` asks the BSP to flush one extra line past the data, so the skipped line is never ours. Used for inputs, weights and the result buffer.
+- The result buffer is invalidated from one line before it, so the skipped first line is not ours either.
+- The result buffer has a spare 16-byte line on each side, so if the BSP is fixed later the extra lines touched hold nothing else.
+- `mbar(1)` before starting the DMA is kept.
+
+After the fix, verify mode reports 0 differing outputs with the D-cache on, and the golden check passes for both models.
+
+Anyone using DMA with the Vitis 2023.2 standalone BSP for MicroBlaze (SDT flow) should check this: `Xil_DCacheFlushRange` and `Xil_DCacheInvalidateRange` each miss one line of the range.
+
+### Results
+
+The accelerator runs at 89.888 MHz; the CPU baselines were measured at 100 MHz. Cycle counts remove the clock difference, milliseconds include it. All runs pass the golden check.
+
+**MLP** (dense layers are 98.6% of compute; [results/mlp/mlp_hls_int8_lanes_passing.txt](../results/mlp/mlp_hls_int8_lanes_passing.txt)):
+
+| Metric | FP32 CPU @ 100 MHz | INT8 CPU @ 100 MHz | INT8 accelerator @ 89.9 MHz | Speedup vs FP32 | Speedup vs INT8 CPU |
+| --- | --- | --- | --- | --- | --- |
+| Total compute (incl. calibration) | 3,077 ms | 2,665 ms | **717 ms** | **4.3x** | 3.7x |
+| Inference kernels (`kann_apply1`) | 3,077 ms | 2,220 ms | 228 ms | 13.5x | 9.7x |
+| `cmul` | 3,043 ms | 2,188 ms | 196 ms | 15.5x | 11.2x |
+| INT8 MACs only | – | 2,027 ms | 18 ms | – | 113x |
+
+After acceleration the CPU-side steps dominate: quantizing the inputs (156 ms) and quantizing the weights once (147 ms) are each larger than the MACs.
+
+**CNN** (dense layers are only 9% of compute):
+
+| Metric | INT8 CPU @ 100 MHz | INT8 accelerator @ 89.9 MHz | Change in cycles | Change in time |
+| --- | --- | --- | --- | --- |
+| `cmul` | 2,468 M cycles / 24,677 ms | 87 M / 967 ms | 28x fewer | 25.5x faster |
+| `conv2d` (CPU) | 24,000 M / 239,996 ms | 23,959 M / 266,551 ms | same | 11% slower |
+| Inference kernels | 26,911 M / 269,105 ms | 24,484 M / 272,384 ms | 1.10x fewer | 1.2% slower |
+| Total compute | 304,588 ms | 311,560 ms | | 2.3% slower |
+
+- By Amdahl's law, accelerating only `cmul` (9.2% of CNN compute) can give at most 1 / (1 − 0.092) = 1.10x. The cycle count shows exactly that 1.10x.
+- Lowering the clock from 100 to 89.9 MHz costs the same 10% on everything left on the CPU, so the wall-clock time is unchanged.
+- The CNN needs `conv2d` on the accelerator. Log: [results/cnn/cnn_hls_int8_lanes_passing(no-conv).txt](../results/cnn/).
+
+### `conv2d` on the same accelerator
+
+`kad_conv_accel()` runs a convolution as one dense call per output position: the input patch (kh, kw, ci) is copied into an aligned buffer as `x`, and the filters, already stored in that order, are the weight rows. For the second convolution (32 to 32 channels, 3x3) that is `n_in = 288`, `n_out = 32`, 576 calls per image. No hardware change. The first convolution (1 input channel, 9 values, not a multiple of 8) stays on the CPU. The indexing was checked on the host against the CPU loops (18,432 of 18,432 outputs equal), and on the board verify mode reports 0 differing outputs.
+
+**CNN** ([results/cnn/cnn_hls_int8_lanes_conv2d.txt](../results/cnn/cnn_hls_int8_lanes_conv2d.txt)):
+
+| Metric | FP32 CPU @ 100 MHz | INT8 CPU @ 100 MHz | Dense only @ 89.9 MHz | Dense + `conv2d` @ 89.9 MHz | Speedup vs FP32 | Speedup vs INT8 CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| Total compute (incl. calibration) | 338,063 ms | 304,588 ms | 311,560 ms | **83,081 ms** | **4.1x** | 3.7x |
+| Inference kernels (`kann_apply1`) | 338,063 ms | 269,105 ms | 272,384 ms | 43,909 ms | 7.7x | 6.1x |
+| `conv2d` | 295,268 ms | 239,996 ms | 266,551 ms | 38,076 ms | 7.8x | 6.3x |
+| End to end | 339,501 ms | 305,962 ms | 313,126 ms | 84,647 ms | 4.0x | 3.6x |
+
+Where the 83 s now goes:
+
+| Part | Time | Share |
+| --- | --- | --- |
+| Calibration (10 images in FP32, plus weight quantization) | 39,171 ms | 47% |
+| INT8 MACs: first convolution on the CPU, and the accelerator calls | 27,262 ms | 33% |
+| Convert outputs and quantize inputs (CPU) | 11,614 ms | 14% |
+| ReLU and max pooling (CPU) | 4,698 ms | 6% |
+
+- Estimate, not measured: the first convolution should take about 8 s of the 27 s, from its MAC count at the CPU's INT8 rate. That leaves about 19 s for 57,600 accelerator calls, about 30,000 cycles per call, against about 1,200 cycles of accelerator work. Driver overhead per call (cache maintenance, register writes and polling at `-O0`) now dominates the convolution.
+- Calibration is now the largest single cost, because it runs the full FP32 network on 10 images.
 
 ## Accelerator plan
 
@@ -291,8 +376,15 @@ Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnec
 
 - [ ] Rerun FP32 and INT8 baselines at 89.888 MHz.
 - [ ] Commit the hardware changes and `results/`.
-- [ ] Write the MicroBlaze driver (cache flush and invalidate, DMA, interrupt) and update the Vitis platform from the new `.xsa`.
-- [ ] Record FP32 and INT8 board timings.
+- [x] Write the MicroBlaze driver and update the Vitis platform from the new `.xsa`.
+- [x] Run `conv2d` on the accelerator.
+- [x] Save the CNN accelerator log in `results/`.
+- [ ] Compute the calibration scales offline (47% of CNN total compute).
+- [ ] Cut per-call overhead for `conv2d` (fewer, larger calls).
+- [ ] First convolution on the accelerator (pad 9 values to 16).
+- [ ] Use the interrupt instead of polling.
+- [ ] Remove the retry diagnostics from verify mode.
+- [x] Record FP32 and INT8 board timings.
 - [ ] Add power-of-two scales to the sweep.
 - [ ] Run the sweep on a larger MNIST test set.
 - [ ] Record the `DCACHE_ON` 0 and 1 runs to assess memory sensitivity.
