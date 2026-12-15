@@ -12,7 +12,8 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | Precision sweep (inference only) | Done on the host, results below |
 | INT8 integer kernels with static scales (stage 1) | Implemented, board timings not recorded here |
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
-| INT8 accelerator (HLS/RTL, DMA) | Planned, not started |
+| HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
+| Accelerator on the board (DMA, block design, driver) | Not started |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze at 100 MHz with FPU and 32 KB data cache, Vivado and Vitis 2023.2.
 
@@ -164,7 +165,31 @@ The kernel runs on the rounded copies and the originals are restored afterwards.
 - The sweep says nothing about speed or FPGA resources.
 - A 94% figure for the MLP at INT4 from earlier work could not be reproduced; this code and data give 99%.
 
-## Accelerator plan (not implemented)
+## HLS dense kernel (phase 1, 15 December 2026)
+
+[hls/dense/](../hls/dense/) holds an INT8 `cmul` kernel: 8 MACs per cycle, AXI4-Stream in (64-bit) and out (32-bit INT32 sums), AXI4-Lite control. The input vector is kept in BRAM and the weights are streamed. It is not yet in the block design.
+
+| Result | Value |
+| --- | --- |
+| C simulation and RTL co-simulation | Exact match with `kad_dot_int8()` |
+| Initiation interval | 1 in both pipelined loops |
+| Estimated resources | 1,027 LUT, 777 FF, 8 DSP, 2 BRAM36 |
+| Estimated clock period | 8.35 ns. Under 10 ns, but over the 7.3 ns HLS allows after its 2.7 ns margin |
+| Cycles, MLP layers (784x64, 64x10) | 6,924 and 215 |
+| Cycles, CNN dense layers (4608x128, 128x10) | 75,375 and 303 |
+
+Resources and timing are synthesis estimates, and the cycle counts assume streams that never stall.
+
+```bash
+cd hls/dense
+source /package/eda/xilinx/Vitis/2023.2/settings64.sh
+vitis-run --mode hls --csim --config hls_config.cfg --work_dir build
+v++ -c --mode hls --config hls_config.cfg --work_dir build
+vitis-run --mode hls --cosim --config hls_config.cfg --work_dir build
+vitis-run --mode hls --package --config hls_config.cfg --work_dir build
+```
+
+## Accelerator plan
 
 ### Where the time goes
 
