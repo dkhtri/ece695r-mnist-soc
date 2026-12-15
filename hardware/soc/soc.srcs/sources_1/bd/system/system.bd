@@ -288,6 +288,15 @@
         "xci_path": "ip/system_clk_wiz_0_0/system_clk_wiz_0_0.xci",
         "inst_hier_path": "clk_wiz_0",
         "parameters": {
+          "CLKOUT1_JITTER": {
+            "value": "133.863"
+          },
+          "CLKOUT1_PHASE_ERROR": {
+            "value": "98.575"
+          },
+          "CLKOUT1_REQUESTED_OUT_FREQ": {
+            "value": "89.888"
+          },
           "CLKOUT2_JITTER": {
             "value": "114.829"
           },
@@ -342,6 +351,12 @@
           "CLK_OUT5_PORT": {
             "value": "pix_clkx5"
           },
+          "MMCM_CLKFBOUT_MULT_F": {
+            "value": "10.000"
+          },
+          "MMCM_CLKOUT0_DIVIDE_F": {
+            "value": "11.125"
+          },
           "MMCM_CLKOUT1_DIVIDE": {
             "value": "5"
           },
@@ -353,6 +368,9 @@
           },
           "MMCM_CLKOUT4_DIVIDE": {
             "value": "8"
+          },
+          "MMCM_DIVCLK_DIVIDE": {
+            "value": "1"
           },
           "NUM_OUT_CLKS": {
             "value": "5"
