@@ -13,7 +13,8 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | INT8 integer kernels with static scales (stage 1) | Implemented, board timings not recorded here |
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
-| Accelerator on the board (DMA, block design, driver) | Not started |
+| Block design with DMA and accelerator | Builds with timing met in a copy (`project_1`); not yet applied to `hardware/soc` |
+| Software driver for the accelerator | Not started |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze at 100 MHz with FPU and 32 KB data cache, Vivado and Vitis 2023.2.
 
@@ -189,6 +190,40 @@ vitis-run --mode hls --cosim --config hls_config.cfg --work_dir build
 vitis-run --mode hls --package --config hls_config.cfg --work_dir build
 ```
 
+## Block design with the accelerator (phase 2, 15 December 2026)
+
+[hardware/add_accel.tcl](../hardware/add_accel.tcl) adds `mac_dense_0`, `axi_dma_0` and `axi_intc_0` to the block design, turns on MicroBlaze interrupts, widens the SmartConnect to 6 slaves and 8 masters, and pins the accelerator at 0x44A10000. [hardware/build_accel.tcl](../hardware/build_accel.tcl) runs implementation to bitstream, fails if WNS is negative, and exports the `.xsa` and `system_bd.tcl`.
+
+The scripts were tested on a copy of the project, imported as `~/project_1`. The real `hardware/soc` project is unchanged and the scripts have not yet run on it. A first synthesis in `project_1` was killed for lack of memory (8 parallel jobs next to the GUI); a rerun with 2 jobs finished.
+
+| Address | Block |
+| --- | --- |
+| 0x41E00000 | AXI DMA registers |
+| 0x41200000 | Interrupt controller |
+| 0x44A10000 | `mac_dense` control |
+| 0x80000000 | DDR, visible to the DMA |
+
+Implementation results from `project_1`, read from the Vivado reports:
+
+| Metric | Result |
+| --- | --- |
+| Bitstream | `system_wrapper.bit` written |
+| WNS / WHS | +0.058 ns / +0.016 ns, same WNS as the baseline |
+| Failing endpoints | 0 of 107,747 |
+| Constraints | All user specified timing constraints are met |
+
+| Resource | Baseline | With accelerator | Available | Used |
+| --- | --- | --- | --- | --- |
+| Slice LUTs | 20,506 | 27,196 | 32,600 | 83.4% |
+| Slice registers | not recorded | 33,139 | 65,200 | 50.8% |
+| Block RAM tiles | not recorded | 33.5 | 75 | 44.7% |
+| DSPs | 7 | 15 | 120 | 12.5% |
+
+- About 5,400 LUTs remain. The accelerator, DMA, larger SmartConnect and interrupt controller add about 6,700 LUTs, well above the 1,027 LUT HLS estimate for the kernel alone.
+- DSPs rose by 8, matching the 8 MAC lanes.
+- Slack is thin (0.058 ns), so a faster clock or a wider accelerator is unlikely to fit.
+- The log shows CRITICAL WARNINGs from the course `Urbana.xdc` (lines 12, 54, 55: `set_property expects at least one object`). They come from that file, not from these changes. Check that the baseline build log shows the same ones.
+
 ## Accelerator plan
 
 ### Where the time goes
@@ -212,11 +247,11 @@ Shares reported from the `-O0` board runs:
 
 ### Resource budget
 
-From the current placed design:
+Before the accelerator was added (the result with it is in the phase 2 section):
 
 | Resource | Used | Free |
 | --- | --- | --- |
-| LUT | 20,506 of 32,600 (63%) | about 12,000 |
+| LUT (before the accelerator) | 20,506 of 32,600 (63%) | about 12,000 |
 | BRAM36 | 26 of 75 | 49 |
 | DSP | 7 of 120 | 113 |
 
@@ -224,6 +259,8 @@ Timing slack at 100 MHz is 0.058 ns, so a faster clock is unlikely without furth
 
 ## Open items
 
+- [ ] Apply `add_accel.tcl` and `build_accel.tcl` to `hardware/soc` after committing.
+- [ ] Write the MicroBlaze driver (cache flush and invalidate, DMA, interrupt) and update the Vitis platform from the new `.xsa`.
 - [ ] Record FP32 and INT8 board timings.
 - [ ] Add power-of-two scales to the sweep.
 - [ ] Run the sweep on a larger MNIST test set.
