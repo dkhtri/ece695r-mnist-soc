@@ -77,6 +77,7 @@ Added timing lines, all measured inside `cmul` and `conv2d`:
 
 | Line | Meaning |
 | --- | --- |
+| `total compute` | Calibration, weight quantization and every `kann_apply1` call, including conversions. **Use this to compare INT8 with FP32**, where it equals `compute` |
 | `calibration (includes weight quantization)` | One-time cost before the inference loop |
 | `end to end` | Timer start to the last image: model and data loading, drawing, calibration and inference. Also printed for FP32 |
 | `quantize weights (once)` | One-time cost, part of the calibration time |

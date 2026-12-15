@@ -1,0 +1,18 @@
+[RESULT] 100 out of 100 images (100.00%) classified correctly
+[PERF] inference: 338937143 cycles, 3389 ms (at 100000000 Hz)
+[PERF] end to end: 434235338 cycles, 4342 ms (at 100000000 Hz)
+[PERF] total compute (calibration + weight quantization + inference kernels): 307716195 cycles, 3077 ms (at 100000000 Hz)
+[PERF] compute (kann_apply1): 307716195 cycles, 3077 ms (at 100000000 Hz)
+[PERF] add: 880831 cycles, 8 ms (at 100000000 Hz)
+[AMDAHL] add: 0.2% of compute, max speedup 1.00x
+[PERF] cmul: 304363397 cycles, 3043 ms (at 100000000 Hz)
+[AMDAHL] cmul: 98.9% of compute, max speedup 91.77x
+[PERF] sigm: 592691 cycles, 5 ms (at 100000000 Hz)
+[AMDAHL] sigm: 0.1% of compute, max speedup 1.00x
+[PERF] relu: 401284 cycles, 4 ms (at 100000000 Hz)
+[AMDAHL] relu: 0.1% of compute, max speedup 1.00x
+[PERF] select: 121471 cycles, 1 ms (at 100000000 Hz)
+[AMDAHL] select: 0.0% of compute, max speedup 1.00x
+[PERF] other: 1356521 cycles, 13 ms (at 100000000 Hz)
+[AMDAHL] other: 0.4% of compute
+[CHECK] PASS: 0 of 100 predictions differ from the golden reference

@@ -18,7 +18,7 @@
 #include "ece695r/ece695r_files.h"
 #include "xil_cache.h"
 #define USE_HDMI_DISPLAY 1
-#define USE_INT8 1     /* 0: FP32 baseline */
+#define USE_INT8 0     /* 0: FP32 baseline */
 #define NUM_CALIB 10   /* images used to fix the static INT8 scales */
 #define DCACHE_ON 1    /* 0: rerun without the D-cache to see which kernels are memory-bound */
 /* Golden reference: classes predicted by the x86 host build (-DECE695R=0) of this C code. */
@@ -57,7 +57,7 @@ int main(int argc, char *argv[])
 #endif
 
 	unsigned long long t_begin, t_end;
-	unsigned long long t0, t_apply = 0;
+	unsigned long long t0, t_apply = 0, t_calib = 0; /* t_calib stays 0 for FP32 */
 	int mismatches = 0;
 
 	video_clear();
@@ -190,7 +190,7 @@ int main(int argc, char *argv[])
 		kad_int8 = 1;
 		for (i = 0; i < NUM_CALIB; i++) kann_apply1(ann, in->x[i]);
 		kad_int8 = 2;
-		unsigned long long t_calib = ece695r_timer_read() - t0;
+		t_calib = ece695r_timer_read() - t0;
 		memset(kad_op_ticks, 0, sizeof(kad_op_ticks)); /* do not count calibration */
 #endif
 		t_begin = ece695r_timer_read();
@@ -253,6 +253,7 @@ int main(int argc, char *argv[])
 		/* The timer starts at zero before the model is loaded, so t_end is the whole run:
 		   loading, drawing, calibration and weight quantization, and the inference loop. */
 		ece695r_timer_report("end to end", t_end);
+		ece695r_timer_report("total compute (calibration + weight quantization + inference kernels)", t_calib + t_apply);
 		ece695r_timer_report("compute (kann_apply1)", t_apply);
 		ece695r_timer_breakdown(kad_op_name, kad_op_ticks, KAD_MAX_OP, t_apply);
 #if USE_INT8

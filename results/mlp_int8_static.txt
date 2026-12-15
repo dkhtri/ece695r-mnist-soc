@@ -1,0 +1,29 @@
+[RESULT] 100 out of 100 images (100.00%) classified correctly
+[PERF] inference: 253325339 cycles, 2533 ms (at 100000000 Hz)
+[PERF] calibration (includes weight quantization): 44417565 cycles, 444 ms (at 100000000 Hz)
+[PERF] end to end: 392342234 cycles, 3923 ms (at 100000000 Hz)
+[PERF] total compute (calibration + weight quantization + inference kernels): 266515900 cycles, 2665 ms (at 100000000 Hz)
+[PERF] compute (kann_apply1): 222098335 cycles, 2220 ms (at 100000000 Hz)
+[PERF] add: 750372 cycles, 7 ms (at 100000000 Hz)
+[AMDAHL] add: 0.3% of compute, max speedup 1.00x
+[PERF] cmul: 218847467 cycles, 2188 ms (at 100000000 Hz)
+[AMDAHL] cmul: 98.5% of compute, max speedup 68.31x
+[PERF] sigm: 595939 cycles, 5 ms (at 100000000 Hz)
+[AMDAHL] sigm: 0.2% of compute, max speedup 1.00x
+[PERF] relu: 404615 cycles, 4 ms (at 100000000 Hz)
+[AMDAHL] relu: 0.1% of compute, max speedup 1.00x
+[PERF] select: 121891 cycles, 1 ms (at 100000000 Hz)
+[AMDAHL] select: 0.0% of compute, max speedup 1.00x
+[PERF] other: 1378051 cycles, 13 ms (at 100000000 Hz)
+[AMDAHL] other: 0.6% of compute
+[INFO] INT8 phases inside cmul and conv2d:
+[PERF] quantize weights (once): 13341753 cycles, 133 ms (at 100000000 Hz)
+[PERF] quantize inputs (CPU): 14054684 cycles, 140 ms (at 100000000 Hz)
+[AMDAHL] quantize inputs (CPU): 6.3% of compute, max speedup 1.06x
+[PERF] int8 MACs: 202714912 cycles, 2027 ms (at 100000000 Hz)
+[AMDAHL] int8 MACs: 91.2% of compute, max speedup 11.45x
+[PERF] convert outputs (CPU): 1361918 cycles, 13 ms (at 100000000 Hz)
+[AMDAHL] convert outputs (CPU): 0.6% of compute, max speedup 1.00x
+[PERF] other: 3966821 cycles, 39 ms (at 100000000 Hz)
+[AMDAHL] other: 1.7% of compute
+[CHECK] PASS: 0 of 100 predictions differ from the golden reference

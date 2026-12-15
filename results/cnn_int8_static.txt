@@ -1,0 +1,33 @@
+[RESULT] 100 out of 100 images (100.00%) classified correctly
+[PERF] inference: 26941821605 cycles, 269418 ms (at 100000000 Hz)
+[PERF] calibration (includes weight quantization): 3548299560 cycles, 35482 ms (at 100000000 Hz)
+[PERF] end to end: 30596217158 cycles, 305962 ms (at 100000000 Hz)
+[PERF] total compute (calibration + weight quantization + inference kernels): 30458835021 cycles, 304588 ms (at 100000000 Hz)
+[PERF] compute (kann_apply1): 26910535461 cycles, 269105 ms (at 100000000 Hz)
+[PERF] add: 1233513 cycles, 12 ms (at 100000000 Hz)
+[AMDAHL] add: 0.0% of compute, max speedup 1.00x
+[PERF] cmul: 2467766874 cycles, 24677 ms (at 100000000 Hz)
+[AMDAHL] cmul: 9.1% of compute, max speedup 1.10x
+[PERF] sigm: 621547 cycles, 6 ms (at 100000000 Hz)
+[AMDAHL] sigm: 0.0% of compute, max speedup 1.00x
+[PERF] relu: 231632082 cycles, 2316 ms (at 100000000 Hz)
+[AMDAHL] relu: 0.8% of compute, max speedup 1.00x
+[PERF] select: 11549462 cycles, 115 ms (at 100000000 Hz)
+[AMDAHL] select: 0.0% of compute, max speedup 1.00x
+[PERF] conv2d: 23999613745 cycles, 239996 ms (at 100000000 Hz)
+[AMDAHL] conv2d: 89.1% of compute, max speedup 9.24x
+[PERF] max2d: 195746082 cycles, 1957 ms (at 100000000 Hz)
+[AMDAHL] max2d: 0.7% of compute, max speedup 1.00x
+[PERF] other: 2372156 cycles, 23 ms (at 100000000 Hz)
+[AMDAHL] other: 0.0% of compute
+[INFO] INT8 phases inside cmul and conv2d:
+[PERF] quantize weights (once): 158061527 cycles, 1580 ms (at 100000000 Hz)
+[PERF] quantize inputs (CPU): 493260311 cycles, 4932 ms (at 100000000 Hz)
+[AMDAHL] quantize inputs (CPU): 1.8% of compute, max speedup 1.01x
+[PERF] int8 MACs: 25400679710 cycles, 254006 ms (at 100000000 Hz)
+[AMDAHL] int8 MACs: 94.3% of compute, max speedup 17.82x
+[PERF] convert outputs (CPU): 558830378 cycles, 5588 ms (at 100000000 Hz)
+[AMDAHL] convert outputs (CPU): 2.0% of compute, max speedup 1.02x
+[PERF] other: 457765062 cycles, 4577 ms (at 100000000 Hz)
+[AMDAHL] other: 1.7% of compute
+[CHECK] PASS: 0 of 100 predictions differ from the golden reference
