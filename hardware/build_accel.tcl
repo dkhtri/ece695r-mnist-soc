@@ -1,10 +1,10 @@
 # Implements the design, and exports it only if timing is met.  Run after add_accel.tcl:
 #   vivado -mode batch -source hardware/build_accel.tcl
 set root [file normalize [file join [file dirname [info script]] ..]]
-open_project $root/hardware/soc/soc.xpr
+if {[catch {current_project}]} {open_project $root/hardware/soc/soc.xpr}
 
 reset_run synth_1
-launch_runs impl_1 -to_step write_bitstream -jobs 8
+launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
 
 set wns [get_property STATS.WNS [get_runs impl_1]]

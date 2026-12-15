@@ -3,7 +3,7 @@
 #   vivado -mode batch -source hardware/add_accel.tcl
 # Needs the HLS IP packaged first (hls/dense, see software2/README.md).
 set root [file normalize [file join [file dirname [info script]] ..]]
-open_project $root/hardware/soc/soc.xpr
+if {[catch {current_project}]} {open_project $root/hardware/soc/soc.xpr}
 
 # Make the HLS IP visible
 set repos [get_property ip_repo_paths [current_project]]
