@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.16)
 
 include(${CMAKE_SOURCE_DIR}/Empty_applicationExample.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/UserConfig.cmake)
-set(APP_NAME hdmi)
+set(APP_NAME mnist-cnn)
 project(${APP_NAME})
 
 find_package(common)
@@ -14,10 +14,18 @@ collect(PROJECT_LIB_DEPS xil)
 collect(PROJECT_LIB_DEPS xiltimer)
 
 
+
+
+
 collect(PROJECT_LIB_DEPS gcc)
 collect(PROJECT_LIB_DEPS c)
 
 aux_source_directory(${CMAKE_SOURCE_DIR} _sources)
+
+# The library and the course support code are nested, so they have to be
+# named separately; aux_source_directory does not descend.
+aux_source_directory(${CMAKE_SOURCE_DIR}/kann _sources)
+aux_source_directory(${CMAKE_SOURCE_DIR}/ece695r _sources)
 foreach (source ${_sources})
     get_filename_component(ext ${source} EXT)
     list(APPEND src_ext ${ext})

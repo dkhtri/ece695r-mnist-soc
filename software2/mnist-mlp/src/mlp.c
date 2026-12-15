@@ -11,7 +11,6 @@
 #endif
 
 #define NUM_TEST_IMAGES 100
-#define QUANT_BITS 8 /* Set to 8, 7, 6, 5, 4, 3, 2 for Option A, or 0 for baseline FP32 */
 
 #if ECE695R
 #include "ece695r/ece695r_timer.h"
@@ -55,7 +54,7 @@ int main(int argc, char *argv[])
 	}
 
 #else
-	while ((c = getopt(argc, argv, "n:l:s:r:m:B:o:i:d:v:Mt:q:")) >= 0) {
+	while ((c = getopt(argc, argv, "n:l:s:r:m:B:o:i:d:v:Mt:")) >= 0) {
 		if (c == 'n') n_h_neurons = atoi(optarg);
 		else if (c == 'l') n_h_layers = atoi(optarg);
 		else if (c == 's') seed = atoi(optarg);
@@ -68,7 +67,6 @@ int main(int argc, char *argv[])
 		else if (c == 'v') frac_val = atof(optarg);
 		else if (c == 'M') loss_type = KANN_C_CEM;
 		else if (c == 't') n_threads = atoi(optarg);
-		else if (c == 'q') kad_quantize_bits = atoi(optarg);
 	}
 	if (argc - optind < 1) {
 		FILE *fp = stdout;
@@ -172,16 +170,6 @@ int main(int argc, char *argv[])
 		printf("[INFO] Starting classification of %d test images...\n", number_of_images_to_process);
 
 #if ECE695R
-		kad_quantize_bits = QUANT_BITS;
-#endif
-		if (kad_quantize_bits > 0) {
-			printf("[QUANT] Parameterized integer kernel enabled for %d-bit quantization (Option A)\n", kad_quantize_bits);
-		} else {
-			printf("[QUANT] Floating-point baseline (FP32)\n");
-		}
-
-#if ECE695R
-		kad_prof_reset();
 		t_begin = ece695r_timer_read();
 #endif
 
@@ -233,8 +221,6 @@ int main(int argc, char *argv[])
 
 #if ECE695R
 		ece695r_timer_report("inference", t_end - t_begin);
-		kad_prof_print_summary();
-		fflush(stdout);
 #endif
 	}
 

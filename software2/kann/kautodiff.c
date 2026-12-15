@@ -543,87 +543,13 @@ static void kad_propagate_marks(int n, kad_node_t **a)
 	}
 }
 
-#ifndef ECE695R
-#define ECE695R 1
-#endif
-
-#if ECE695R
-#if defined(__has_include)
-  #if __has_include("ece695r/ece695r_timer.h")
-    #include "ece695r/ece695r_timer.h"
-  #elif __has_include("../ece695r/ece695r_timer.h")
-    #include "../ece695r/ece695r_timer.h"
-  #endif
-#else
-  #include "ece695r/ece695r_timer.h"
-#endif
-
-static unsigned long long kad_prof_ticks[KAD_MAX_OP] = {0};
-static unsigned long long kad_prof_calls[KAD_MAX_OP] = {0};
-
-void kad_prof_reset(void)
-{
-	memset(kad_prof_ticks, 0, sizeof(kad_prof_ticks));
-	memset(kad_prof_calls, 0, sizeof(kad_prof_calls));
-}
-
-void kad_prof_print_summary(void)
-{
-	unsigned long long total = 0;
-	int op;
-	for (op = 0; op < KAD_MAX_OP; ++op) total += kad_prof_ticks[op];
-	if (total == 0) {
-		printf("[PERF] No kernel profiling stats recorded.\n");
-		fflush(stdout);
-		return;
-	}
-
-	printf("\n================= KERNEL-WISE BENCHMARK REPORT (ECE695R TIMER) =================\n");
-	printf("%-16s | %8s | %14s | %12s | %10s | %6s\n", "Kernel (Op)", "Calls", "Cycles", "Time (ms)", "Avg (us)", "Share");
-	printf("--------------------------------------------------------------------------------\n");
-	for (op = 0; op < KAD_MAX_OP; ++op) {
-		if (kad_prof_calls[op] > 0) {
-			unsigned long long cycles = kad_prof_ticks[op];
-			unsigned long long ms = ece695r_timer_ms(cycles);
-			double pct = (double)cycles / (double)total * 100.0;
-			double avg_us = ((double)cycles * 1000000.0) / ((double)ECE695R_TIMER_HZ * (double)kad_prof_calls[op]);
-			printf("%-16s | %8llu | %14llu | %12llu | %10.2f | %5.1f%%\n",
-			       kad_op_name[op] ? kad_op_name[op] : "unknown",
-			       kad_prof_calls[op],
-			       cycles,
-			       ms,
-			       avg_us,
-			       pct);
-		}
-	}
-	unsigned long long total_ms = ece695r_timer_ms(total);
-	printf("--------------------------------------------------------------------------------\n");
-	printf("%-16s | %8s | %14llu | %12llu | %10s | 100.0%%\n", "TOTAL KERNELS", "-", total, total_ms, "-");
-	printf("================================================================================\n\n");
-	fflush(stdout);
-}
-#else
-void kad_prof_reset(void) {}
-void kad_prof_print_summary(void) {}
-#endif
-
 void kad_eval_marked(int n, kad_node_t **a)
 {
 	int i;
 	kad_propagate_marks(n, a);
-	for (i = 0; i < n; ++i) {
-		if (a[i]->n_child && a[i]->tmp > 0) {
-#if ECE695R
-			unsigned long long t0 = ece695r_timer_read();
+	for (i = 0; i < n; ++i)
+		if (a[i]->n_child && a[i]->tmp > 0)
 			kad_op_list[a[i]->op](a[i], KAD_FORWARD);
-			unsigned long long t1 = ece695r_timer_read();
-			kad_prof_ticks[a[i]->op] += (t1 - t0);
-			kad_prof_calls[a[i]->op]++;
-#else
-			kad_op_list[a[i]->op](a[i], KAD_FORWARD);
-#endif
-		}
-	}
 	for (i = 0; i < n; ++i) a[i]->tmp = 0;
 }
 
@@ -1170,57 +1096,6 @@ int kad_op_mul(kad_node_t *p, int action)
 	return 0;
 }
 
-int kad_quantize_bits = 0;
-
-typedef struct {
-	float scale_w;
-	int n_bits;
-	int8_t w_q[];
-} kad_quant_cache_t;
-
-static inline int8_t kad_clamp_q(int val, int max_int) {
-	if (val > max_int) return (int8_t)max_int;
-	if (val < -max_int) return (int8_t)(-max_int);
-	return (int8_t)val;
-}
-
-/* Option A: Parameterized integer matrix-vector dot product kernel */
-static void kad_cmul_int_kernel(int n_bits, int n_out, int n_in, const float *A, const int8_t *B_q, float scale_B, float *C)
-{
-	int max_int = (1 << (n_bits - 1)) - 1;
-	float max_a = 0.0f;
-	int k, j;
-	for (k = 0; k < n_in; ++k) {
-		float a = fabsf(A[k]);
-		if (a > max_a) max_a = a;
-	}
-	float scale_A = (max_a > 0.0f) ? (max_a / (float)max_int) : 1.0f;
-	float inv_scale_A = 1.0f / scale_A;
-
-	int8_t A_q[n_in];
-	for (k = 0; k < n_in; ++k) {
-		int v = (int)roundf(A[k] * inv_scale_A);
-		A_q[k] = kad_clamp_q(v, max_int);
-	}
-
-	float scale_total = scale_A * scale_B;
-	for (j = 0; j < n_out; ++j) {
-		int32_t acc = 0;
-		const int8_t *B_row = B_q + j * n_in;
-		k = 0;
-		for (; k <= n_in - 4; k += 4) {
-			acc += (int32_t)A_q[k]   * (int32_t)B_row[k]
-			     + (int32_t)A_q[k+1] * (int32_t)B_row[k+1]
-			     + (int32_t)A_q[k+2] * (int32_t)B_row[k+2]
-			     + (int32_t)A_q[k+3] * (int32_t)B_row[k+3];
-		}
-		for (; k < n_in; ++k) {
-			acc += (int32_t)A_q[k] * (int32_t)B_row[k];
-		}
-		C[j] = (float)acc * scale_total;
-	}
-}
-
 int kad_op_cmul(kad_node_t *p, int action)
 {
 	int i, n_a_row, n_b_row, n_col, n_a_col = 1, n_b_col = 1;
@@ -1236,34 +1111,8 @@ int kad_op_cmul(kad_node_t *p, int action)
 		p->n_d = 2, p->d[0] = n_a_row, p->d[1] = n_b_row;
 	} else if (action == KAD_FORWARD) {
 		memset(p->x, 0, n_a_row * n_b_row * sizeof(float));
-		if (q[0]->x && q[1]->x) {
-			if (kad_quantize_bits > 0 && n_a_row == 1) {
-				kad_node_t *w = q[1];
-				int w_len = kad_len(w);
-				kad_quant_cache_t *cache = (kad_quant_cache_t*)w->ptr;
-				if (cache == NULL || cache->n_bits != kad_quantize_bits) {
-					if (cache) free(cache);
-					cache = (kad_quant_cache_t*)malloc(sizeof(kad_quant_cache_t) + w_len * sizeof(int8_t));
-					cache->n_bits = kad_quantize_bits;
-					int max_int = (1 << (kad_quantize_bits - 1)) - 1;
-					float max_w = 0.0f;
-					for (i = 0; i < w_len; ++i) {
-						float a = fabsf(w->x[i]);
-						if (a > max_w) max_w = a;
-					}
-					cache->scale_w = (max_w > 0.0f) ? (max_w / (float)max_int) : 1.0f;
-					float inv_scale_w = 1.0f / cache->scale_w;
-					for (i = 0; i < w_len; ++i) {
-						int v = (int)roundf(w->x[i] * inv_scale_w);
-						cache->w_q[i] = kad_clamp_q(v, max_int);
-					}
-					w->ptr = cache;
-				}
-				kad_cmul_int_kernel(kad_quantize_bits, n_b_row, n_col, q[0]->x, cache->w_q, cache->scale_w, p->x);
-			} else {
-				kad_sgemm_simple(0, 1, n_a_row, n_b_row, n_col, q[0]->x, q[1]->x, p->x); /* Y = X * trans(W) */
-			}
-		}
+		if (q[0]->x && q[1]->x)
+			kad_sgemm_simple(0, 1, n_a_row, n_b_row, n_col, q[0]->x, q[1]->x, p->x); /* Y = X * trans(W) */
 	} else if (action == KAD_BACKWARD) {
 		if (kad_is_back(q[0]) && q[1]->x)
 			kad_sgemm_simple(0, 0, n_a_row, n_col, n_b_row, p->g, q[1]->x, q[0]->g); /* G_x <- G_y * W */

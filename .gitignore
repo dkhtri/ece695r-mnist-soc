@@ -1,7 +1,31 @@
-# Hardware: ignore everything except the block design, wrapper, XSA and bitstream
+# Repository contents:
+#   hls/        Vitis HLS C++ sources and directives
+#   hardware/   Vivado Tcl, block design, XSA and bitstream
+#   software/   MicroBlaze host application code
+# Everything else is generated and stays out of git.
+
+# ==============================================================================
+# Tool logs, editor and OS files (anywhere)
+# ==============================================================================
+*.log
+*.jou
+*.str
+.Xil/
+NA/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# ==============================================================================
+# Hardware: ignore everything except Tcl, block design, wrapper, XSA, bitstream
+# ==============================================================================
 hardware/*
+!hardware/*.tcl
+!hardware/*.xdc
 !hardware/soc/
 hardware/soc/*
+!hardware/soc/*.tcl
 !hardware/soc/system_wrapper.xsa
 !hardware/soc/soc.srcs/
 hardware/soc/soc.srcs/utils_1/
@@ -11,7 +35,60 @@ hardware/soc/soc.runs/*
 hardware/soc/soc.runs/impl_1/*
 !hardware/soc/soc.runs/impl_1/system_wrapper.bit
 
-# Software: Vitis files containing machine paths (see also software/.gitignore)
-software/**/app.yaml
-software/**/.clangd
-software/hdmi/src/README.txt
+# ==============================================================================
+# Vitis HLS: keep C++ sources, headers, hls_config.cfg and directive Tcl
+# ==============================================================================
+# Classic projects: solution folders hold only directives.tcl worth keeping
+hls/**/solution*/*
+!hls/**/solution*/directives.tcl
+
+# Unified IDE components: synthesis, simulation and export output
+hls/**/.autopilot/
+hls/**/hls/syn/
+hls/**/hls/sim/
+hls/**/hls/impl/
+hls/**/csim/
+hls/**/build/
+hls/**/logs/
+hls/**/_ide/
+hls/**/*.o
+hls/**/*.out
+hls/**/*.wdb
+hls/**/*.zip
+hls/**/compile_commands.json
+
+# ==============================================================================
+# MicroBlaze software: Vitis workspace and build output
+# (software*/ also covers a renamed workspace such as software2/)
+# ==============================================================================
+# Workspace state and files containing machine paths
+software*/**/.vitisWorkspace.json
+software*/**/.repo.yaml
+software*/**/.peers.ini
+software*/**/.lock
+software*/**/.theia/
+software*/**/.rigel_lopper/
+software*/**/_ide/
+software*/**/.cache/
+software*/**/.clangd
+software*/**/.compile_commands/
+software*/**/compile_commands.json
+software*/**/vitis-comp.json
+software*/**/app.yaml
+software*/**/logs/
+software*/hdmi/src/README.txt
+
+# Generated platform/BSP and empty scratch folder
+software*/**/platform/
+software*/mnist/
+
+# Compiled output
+software*/**/build/
+software*/**/*.o
+software*/**/*.obj
+software*/**/*.d
+software*/**/*.a
+software*/**/*.elf
+software*/**/*.elf.size
+software*/**/*.bin
+software*/**/*.out

@@ -22,7 +22,7 @@
 static XTmrCtr ece695r_tmr;
 
 /* Start counting from zero. Counter 1 is cascaded on as the high word. */
-static inline int ece695r_timer_start(void)
+static int ece695r_timer_start(void)
 {
     XTmrCtr_Config *cfg = XTmrCtr_LookupConfig(ECE695R_TIMER_BASE);
 
@@ -40,26 +40,26 @@ static inline int ece695r_timer_start(void)
  * Read the cascaded pair. The two halves cannot be read in one access, so
  * re-read the high word and try again if the low word wrapped in between.
  */
-static inline unsigned long long ece695r_timer_read(void)
+static unsigned long long ece695r_timer_read(void)
 {
     u32 hi, lo, hi_again;
 
     do {
-        hi       = XTmrCtr_ReadReg(ECE695R_TIMER_BASE, 1, XTC_TCR_OFFSET);
-        lo       = XTmrCtr_ReadReg(ECE695R_TIMER_BASE, 0, XTC_TCR_OFFSET);
-        hi_again = XTmrCtr_ReadReg(ECE695R_TIMER_BASE, 1, XTC_TCR_OFFSET);
+        hi       = XTmrCtr_GetValue(&ece695r_tmr, 1);
+        lo       = XTmrCtr_GetValue(&ece695r_tmr, 0);
+        hi_again = XTmrCtr_GetValue(&ece695r_tmr, 1);
     } while (hi != hi_again);
 
     return ((unsigned long long)hi << 32) | lo;
 }
 
-static inline unsigned long long ece695r_timer_ms(unsigned long long ticks)
+static unsigned long long ece695r_timer_ms(unsigned long long ticks)
 {
     return ticks / (ECE695R_TIMER_HZ / 1000u);
 }
 
 /* Print one timed region: how many cycles it took, and how long that is. */
-static inline void ece695r_timer_report(const char *name, unsigned long long ticks)
+static void ece695r_timer_report(const char *name, unsigned long long ticks)
 {
     printf("[PERF] %s: %llu cycles, %llu ms (at %u Hz)\n",
            name, ticks, ece695r_timer_ms(ticks), (unsigned)ECE695R_TIMER_HZ);
