@@ -65,4 +65,28 @@ static void ece695r_timer_report(const char *name, unsigned long long ticks)
            name, ticks, ece695r_timer_ms(ticks), (unsigned)ECE695R_TIMER_HZ);
 }
 
+/*
+ * One [PERF] line per kernel, then its share of total and the Amdahl limit:
+ * how much faster total would be if that kernel alone took no time at all.
+ */
+static void ece695r_timer_breakdown(char *const *name, const unsigned long long *ticks,
+                                    int n, unsigned long long total)
+{
+    unsigned long long sum = 0;
+    int i;
+
+    for (i = 0; i < n; ++i) {
+        if (!ticks[i]) continue;
+        sum += ticks[i];
+        ece695r_timer_report(name[i], ticks[i]);
+        unsigned share = (unsigned)(ticks[i] * 1000u / total);
+        unsigned limit = (unsigned)(total * 100u / (total - ticks[i]));
+        printf("[AMDAHL] %s: %u.%u%% of compute, max speedup %u.%02ux\n",
+               name[i], share / 10, share % 10, limit / 100, limit % 100);
+    }
+    ece695r_timer_report("other", total - sum);
+    unsigned rest = (unsigned)((total - sum) * 1000u / total);
+    printf("[AMDAHL] other: %u.%u%% of compute\n", rest / 10, rest % 10);
+}
+
 #endif

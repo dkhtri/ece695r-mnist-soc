@@ -18,6 +18,11 @@
 #include "ece695r/ece695r_files.h"
 #include "xil_cache.h"
 #define USE_HDMI_DISPLAY 1
+#define DCACHE_ON 1    /* 0: rerun without the D-cache to see which kernels are memory-bound */
+/* Golden reference: classes predicted by the x86 host build (-DECE695R=0) of this C code. */
+static const char golden_ref[] =
+	"72104149590690159734966540740131347271211742351244"
+	"63556041957893746430702917329776278473613693141769";
 #endif
 
 static kann_t *model_gen(int n_in, int n_out, int loss_type, int n_h_layers, int n_h_neurons, float h_dropout)
@@ -43,9 +48,15 @@ int main(int argc, char *argv[])
 	/* The MicroBlaze comes out of reset with its caches off, and everything
 	   here runs from DDR. Without this the filter runs several times slower. */
 	Xil_ICacheEnable();
+#if DCACHE_ON
 	Xil_DCacheEnable();
+#else
+	Xil_DCacheDisable();
+#endif
 
 	unsigned long long t_begin, t_end;
+	unsigned long long t0, t_apply = 0;
+	int mismatches = 0;
 
 	video_clear();
 	if (ece695r_timer_start() != XST_SUCCESS) {
@@ -170,6 +181,7 @@ int main(int argc, char *argv[])
 		printf("[INFO] Starting classification of %d test images...\n", number_of_images_to_process);
 
 #if ECE695R
+		kad_clock = ece695r_timer_read; /* turn on per-kernel profiling */
 		t_begin = ece695r_timer_read();
 #endif
 
@@ -179,7 +191,9 @@ int main(int argc, char *argv[])
 				const float *y;
 				int image_index = (image_col * images_per_row) + image_row;
 				if (number_of_images_to_process <= image_index) break;
+				t0 = ece695r_timer_read();
 				y = kann_apply1(ann, in->x[image_index]); // in->x[i]: each image as an array of float
+				t_apply += ece695r_timer_read() - t0;
 				int golden = in->rname[image_index][strlen(in->rname[image_index])-1] - '0'; // golden label parsed from in->rname[i]
 				int inferred = 0; // class which has the max score
 				float max = y[0];
@@ -190,6 +204,7 @@ int main(int argc, char *argv[])
 					}
 				}
 				if (golden == inferred) num_correct_classifications++;
+				if (inferred != golden_ref[image_index] - '0') mismatches++;
 				printf("[INFO] Image[%d] classified as %d (should be %d)\n", image_index, inferred, golden);
 				video_draw_label(image_row, image_col, 1, 'P', inferred,
 						inferred != golden ? 255 : 0,
@@ -221,6 +236,10 @@ int main(int argc, char *argv[])
 
 #if ECE695R
 		ece695r_timer_report("inference", t_end - t_begin);
+		ece695r_timer_report("compute (kann_apply1)", t_apply);
+		ece695r_timer_breakdown(kad_op_name, kad_op_ticks, KAD_MAX_OP, t_apply);
+		printf("[CHECK] %s: %d of %d predictions differ from the golden reference\n",
+				mismatches? "FAIL" : "PASS", mismatches, number_of_images_to_process);
 #endif
 	}
 

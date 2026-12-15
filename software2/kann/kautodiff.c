@@ -543,13 +543,20 @@ static void kad_propagate_marks(int n, kad_node_t **a)
 	}
 }
 
+/* Per-kernel profiling: active only when the application sets kad_clock. */
+unsigned long long (*kad_clock)(void) = 0;
+unsigned long long kad_op_ticks[KAD_MAX_OP];
+
 void kad_eval_marked(int n, kad_node_t **a)
 {
 	int i;
 	kad_propagate_marks(n, a);
 	for (i = 0; i < n; ++i)
-		if (a[i]->n_child && a[i]->tmp > 0)
+		if (a[i]->n_child && a[i]->tmp > 0) {
+			unsigned long long t0 = kad_clock? kad_clock() : 0;
 			kad_op_list[a[i]->op](a[i], KAD_FORWARD);
+			if (kad_clock) kad_op_ticks[a[i]->op] += kad_clock() - t0;
+		}
 	for (i = 0; i < n; ++i) a[i]->tmp = 0;
 }
 
