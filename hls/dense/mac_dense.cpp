@@ -29,7 +29,7 @@ mac:
 #pragma HLS PIPELINE II=1
 #pragma HLS LOOP_TRIPCOUNT min=8 max=576
 			ap_uint<8 * LANES> w = in.read().data, v = x[b];
-			ap_int<19> sum = 0; /* 8 products of two INT8 values */
+			ap_int<LANE_SUM_BITS> sum = 0; /* LANES products of two INT8 values */
 lanes:
 			for (int i = 0; i < LANES; ++i) {
 #pragma HLS UNROLL

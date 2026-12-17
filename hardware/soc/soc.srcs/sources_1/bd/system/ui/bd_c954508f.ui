@@ -1,7 +1,7 @@
 {
    "ActiveEmotionalView":"Default View",
    "Default View_ScaleFactor":"0.720505",
-   "Default View_TopLeft":"-144,-136",
+   "Default View_TopLeft":"2309,-516",
    "ExpandedHierarchyInLayout":"",
    "guistr":"# # String gsaved with Nlview 7.5.8 2022-09-21 7111 VDI=41 GEI=38 GUI=JA:10.0 TLS
 #  -string -flagsOSRD
@@ -31,6 +31,7 @@ preplace inst axi_timer_0 -pg 1 -lvl 5 -x 1990 -y 270 -defaultsOSRD
 preplace inst mac_dense_0 -pg 1 -lvl 8 -x 3220 -y -20 -defaultsOSRD
 preplace inst axi_dma_0 -pg 1 -lvl 7 -x 2800 -y -390 -defaultsOSRD
 preplace inst axi_intc_0 -pg 1 -lvl 8 -x 3220 -y -240 -defaultsOSRD
+preplace netloc axi_dma_0_s2mm_introut 1 7 1 3000 -330n
 preplace netloc clk_100MHz_1 1 0 2 NJ -50 400
 preplace netloc clk_wiz_0_clk_out2 1 1 2 450 -300 710
 preplace netloc clk_wiz_0_clk_out3 1 1 2 420 -320 720
@@ -50,16 +51,23 @@ preplace netloc rst_clk_wiz_0_100M_mb_reset 1 2 4 810 -500 NJ -500 NJ -500 2170
 preplace netloc rst_clk_wiz_0_100M_peripheral_aresetn 1 2 6 800 -50 1320 110 1790 110 2230 -90 2610 -220 3060
 preplace netloc rst_mig_7series_0_166M_peripheral_aresetn 1 1 4 440 -310 780J -160 1290 -240 1740
 preplace netloc v_axi4s_vid_out_0_vtg_ce 1 2 3 810 820 1340J 790 1740
-preplace netloc axi_dma_0_s2mm_introut 1 7 1 3000 -330n
+preplace netloc axi_dma_0_M_AXIS_MM2S 1 7 1 3030 -410n
+preplace netloc axi_dma_0_M_AXI_MM2S 1 5 3 2250 -120 NJ -120 2990
+preplace netloc axi_dma_0_M_AXI_S2MM 1 5 3 2240 -110 NJ -110 2980
 preplace netloc axi_gpio_0_GPIO 1 3 6 NJ 40 NJ 40 NJ 40 NJ 40 3060 70 3380
 preplace netloc axi_gpio_0_GPIO2 1 3 6 NJ 60 NJ 60 NJ 60 NJ 60 2980 80 3400
+preplace netloc axi_intc_0_interrupt 1 2 7 800 -360 NJ -360 NJ -360 2220J -140 NJ -140 NJ -140 3380
 preplace netloc axi_smc_M00_AXI 1 2 5 810 -60 1360J -30 NJ -30 NJ -30 2570
 preplace netloc axi_smc_M01_AXI 1 2 5 810 -30 1330J -20 NJ -20 NJ -20 2550
 preplace netloc axi_smc_M02_AXI 1 1 6 430 -350 NJ -350 NJ -350 NJ -350 2210J -150 2530
 preplace netloc axi_smc_M03_AXI 1 3 4 1380 100 NJ 100 NJ 100 2560
 preplace netloc axi_smc_M04_AXI 1 4 3 1810 -10 NJ -10 2540
+preplace netloc axi_smc_M05_AXI 1 6 1 2580 -440n
+preplace netloc axi_smc_M06_AXI 1 6 2 NJ -240 3010
+preplace netloc axi_smc_M07_AXI 1 6 2 2600J -250 3020
 preplace netloc axi_uartlite_0_UART 1 3 6 1350J 0 NJ 0 2250J -40 NJ -40 3040 -110 3400
 preplace netloc hdmi_tx_0_hdmi_tx 1 5 4 NJ 720 NJ 720 N 720 N
+preplace netloc mac_dense_0_out_r 1 6 3 2620 -270 3010J -330 3390
 preplace netloc microblaze_0_M_AXI_DC 1 3 3 1380J -560 NJ -560 2230
 preplace netloc microblaze_0_M_AXI_DP 1 3 3 1320J -740 NJ -740 2250
 preplace netloc microblaze_0_M_AXI_IC 1 3 3 NJ -570 NJ -570 2240
@@ -71,14 +79,6 @@ preplace netloc v_axi4s_vid_out_0_vid_io_out 1 4 1 1810 640n
 preplace netloc v_frmbuf_rd_0_m_axi_mm_video 1 4 2 1760 -330 NJ
 preplace netloc v_frmbuf_rd_0_m_axis_video 1 3 2 1380 580 1740
 preplace netloc v_tc_0_vtiming_out 1 3 1 1310 710n
-preplace netloc axi_dma_0_M_AXI_MM2S 1 5 3 2250 -120 NJ -120 2990
-preplace netloc axi_dma_0_M_AXI_S2MM 1 5 3 2240 -110 NJ -110 2980
-preplace netloc axi_smc_M05_AXI 1 6 1 2580 -440n
-preplace netloc axi_smc_M06_AXI 1 6 2 NJ -240 3010
-preplace netloc axi_smc_M07_AXI 1 6 2 2600J -250 3020
-preplace netloc axi_dma_0_M_AXIS_MM2S 1 7 1 3030 -410n
-preplace netloc mac_dense_0_out_r 1 6 3 2620 -270 3010J -330 3390
-preplace netloc axi_intc_0_interrupt 1 2 7 800 -360 NJ -360 NJ -360 2220J -140 NJ -140 NJ -140 3380
 levelinfo -pg 1 0 220 580 1050 1560 1990 2390 2800 3220 3420
 pagesize -pg 1 -db -bbox -sgen -390 -840 3550 1070
 "

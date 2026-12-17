@@ -636,7 +636,7 @@
             "vlnv": "xilinx.com:interface:aximm_rtl:1.0",
             "parameters": {
               "MAX_BURST_LENGTH": {
-                "value": "256"
+                "value": "16"
               },
               "NUM_READ_OUTSTANDING": {
                 "value": "16"
@@ -1271,7 +1271,7 @@
             "value": "64"
           },
           "c_mm2s_burst_size": {
-            "value": "256"
+            "value": "16"
           },
           "c_s_axis_s2mm_tdata_width": {
             "value": "32"

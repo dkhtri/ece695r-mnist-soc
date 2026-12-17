@@ -13,7 +13,7 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | INT8 integer kernels with static scales (stage 1) | Implemented and measured on the board |
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
-| Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz |
+| Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz; DMA bursts of 16 beats so HDMI stays on |
 | Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and both `conv2d` layers accelerated. Total compute vs FP32: MLP 4.3x, CNN 5.0x |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze with FPU (100 MHz for the baseline results; 89.888 MHz in the accelerator build) and 32 KB data cache, Vivado and Vitis 2023.2.
@@ -190,6 +190,26 @@ vitis-run --mode hls --cosim --config hls_config.cfg --work_dir build
 vitis-run --mode hls --package --config hls_config.cfg --work_dir build
 ```
 
+### LANES sweep (17 December 2026)
+
+[hls/dense/sweep_lanes.sh](../hls/dense/sweep_lanes.sh) runs C simulation and C synthesis for LANES = 1, 2, 4, 8, 16 and 32, each in `hls/dense/sweep/L<n>/` (not tracked by git), and writes [results/hls/lanes_sweep.md](../results/hls/lanes_sweep.md) and `.csv`. `LANES` defaults to 8 in [mac_dense.h](../hls/dense/mac_dense.h) and can be set with `-DLANES=n`; the lane sum width follows it (16 + log2(LANES) bits, 19 for 8), and the testbench skips sizes that are not a multiple of LANES (784 for 32). The LANES = 8 row is identical to the default build.
+
+| LANES | C sim | II | Depth | Est. Fmax | DSP | LUT | FF | BRAM18 | Conv 2 call (288x32) | CNN dense 1 (4608x128) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | PASS | 1 | 5 | 119 MHz | 1 | 701 | 388 | 4 | 9,697 | 595,201 |
+| 2 | PASS | 1 | 5 | 119 MHz | 2 | 872 | 538 | 4 | 4,945 | 297,985 |
+| 4 | PASS | 1 | 6 | 119 MHz | 4 | 923 | 649 | 4 | 2,601 | 149,505 |
+| **8** | PASS | 1 | 6 | 120 MHz | 8 | 1,027 | 777 | 4 | 1,413 | 75,201 |
+| 16 | PASS | 1 | 6 | 120 MHz | 16 | 1,252 | 1,177 | 4 | 819 | 38,049 |
+| 32 | PASS | 1 | 7 | 121 MHz | 32 | 1,709 | 2,003 | 8 | 554 | 19,601 |
+
+Cycles are estimated from the reported II and pipeline depths: `beats + load depth + n_out × (beats + mac depth + 1)`. For LANES = 8 they are within 1.5% of co-simulation (6,819 against 6,924 for 784x64; 75,201 against 75,375 for 4608x128).
+
+- **Parallelism is clean.** II = 1 at every width, DSPs equal LANES, the clock estimate does not change (about 120 MHz), and LUTs grow slowly (701 to 1,709 for 32x the MACs). The only loop-carried dependency is the accumulator, one integer add per cycle, so it does not limit II; the lane products are summed inside the pipeline (depth 5 to 7).
+- **More than 8 lanes cannot be fed.** Each lane eats one weight byte per cycle, all from DDR. At 89.9 MHz, 8 lanes need 719 MB/s, which is exactly what the 64-bit DMA delivers. 16 lanes need 1.44 GB/s: a 128-bit DMA, and more than the board's 16-bit DDR3 can supply at its peak (about 1.33 GB/s at 667 MT/s, before refresh and the frame reader). Beyond 8 lanes the kernel is memory-bound.
+- **More lanes would not show in the total anyway.** Even if fed, 16 lanes save about 600 cycles per conv 2 call: about 0.4 s of the CNN's 67.5 s (0.6%). Per-call overhead (about 3,800 cycles) and CPU work dominate.
+- **Choice:** 8 lanes matches one 64-bit beat to one cycle of MACs, uses 8 of 120 DSPs and 1,027 of 32,600 LUTs, and is the widest the memory system can keep busy.
+
 ## Block design with the accelerator (phase 2, 15 December 2026)
 
 [hardware/add_accel.tcl](../hardware/add_accel.tcl) adds `mac_dense_0`, `axi_dma_0` and `axi_intc_0` to the block design, turns on MicroBlaze interrupts, widens the SmartConnect to 6 slaves and 8 masters, and pins the accelerator at 0x44A10000. [hardware/build_accel.tcl](../hardware/build_accel.tcl) runs implementation to bitstream, fails if WNS is negative, and exports the `.xsa` and `system_bd.tcl`.
@@ -211,6 +231,7 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 | `hardware/soc`, default directives | 100 MHz | -0.151 ns, 9 endpoints | Failed |
 | `hardware/soc`, `ExtraTimingOpt` placement, `Explore` routing, `phys_opt` | 100 MHz | -0.162 ns, 6 endpoints | Failed |
 | `hardware/soc`, clock lowered | 89.888 MHz | **+0.157 ns** (WHS +0.010 ns, 0 of 107,707 endpoints failing) | **Met** |
+| `hardware/soc`, DMA MM2S burst 16 (HDMI fix, 17 December) | 89.888 MHz | **+0.120 ns** (WHS +0.021 ns, 0 of 107,479 endpoints failing) | **Met**, current bitstream |
 
 - The failures were in the original logic, not in the accelerator: the DDR memory controller calibration (-0.151 ns) in the first run, and the MicroBlaze MMU/TLB paths (-0.162 ns) in the second. At 83% LUT use the placement is crowded, so existing marginal paths tipped over.
 - Requesting exactly 90 MHz made the clock wizard move its VCO to 990 MHz, which shifted the DDR clocks to 198 and 330 MHz and the HDMI clocks to 24.75 and 123.75 MHz. That build was not used.
@@ -220,12 +241,14 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 
 ### Utilization
 
-| Resource | Baseline | With accelerator | Available | Used |
-| --- | --- | --- | --- | --- |
-| Slice LUTs | 20,506 | 27,182 | 32,600 | 83.4% |
-| Slice registers | not recorded | 33,139 (`project_1`) | 65,200 | 50.8% |
-| Block RAM tiles | not recorded | 33.5 | 75 | 44.7% |
-| DSPs | 7 | 15 | 120 | 12.5% |
+| Resource | Baseline | With accelerator | With accelerator, DMA burst 16 (current) | Available | Used (current) |
+| --- | --- | --- | --- | --- | --- |
+| Slice LUTs | 20,506 | 27,182 | 27,175 | 32,600 | 83.4% |
+| Slice registers | not recorded | 33,126 | 33,076 | 65,200 | 50.7% |
+| Block RAM tiles | not recorded | 33.5 | 30.5 | 75 | 40.7% |
+| DSPs | 7 | 15 | 15 | 120 | 12.5% |
+
+Reports: [results/builds/accel_build_reports_90MHz.txt](../results/builds/accel_build_reports_90MHz.txt) (burst 256) and [results/builds/accel_build_reports_90MHz_burst16.txt](../results/builds/accel_build_reports_90MHz_burst16.txt) (burst 16, the HDMI fix). The shorter bursts also free 3 BRAM tiles: the DMA's MM2S read buffer is sized to hold bursts, so it shrinks with them.
 
 - About 5,400 LUTs remain. The accelerator, DMA, larger SmartConnect and interrupt controller add about 6,700 LUTs, well above the 1,027 LUT HLS estimate for the kernel alone.
 - DSPs rose by 8, matching the 8 MAC lanes.
@@ -402,9 +425,29 @@ The accelerator writes its sums to DDR with the S2MM DMA, and the CPU reads them
 
 - **The most it could save is small.** Read back is 1,547 cycles per call, 2,158 ms in total: 3.2% of total compute (7.6% of the inference kernels). Removing it completely would take total compute from 67.5 s to 65.4 s, 1.03x.
 - **It would not remove all of that.** The CPU still has to take the 32 sums one word at a time with a blocking `get`, in a loop at `-O0`, so the real saving is less than 2.2 s.
-- **It costs a hardware change.** The MicroBlaze is built without stream links (`C_FSL_LINKS = 0`). Adding one means editing the block design, routing the accelerator's output to the CPU instead of the DMA, and rebuilding at 83% LUT use, where 100 MHz already failed timing and 89.9 MHz meets it by 0.157 ns.
+- **It costs a hardware change.** The MicroBlaze is built without stream links (`C_FSL_LINKS = 0`). Adding one means editing the block design, routing the accelerator's output to the CPU instead of the DMA, and rebuilding at 83% LUT use, where 100 MHz already failed timing and 89.9 MHz meets it by 0.120 ns.
 - **A software change gets part of it for free.** Most of read back (and of setup) is cache maintenance on the full 512-byte result buffer. Flushing and invalidating only `n_out × 4` bytes (128 bytes for a convolution call) needs no hardware change. The saving is not measured yet.
 - **Larger costs remain elsewhere.** Calibration is 39 s (58%), and quantizing and converting on the CPU is 11.6 s (17%). Each is several times larger than all of read back.
+
+### HDMI blank during CNN inference: DMA bursts starved the frame reader (17 December 2026)
+
+**Symptom.** With `conv2d` on the accelerator, the HDMI output flashed and then went fully blank during CNN inference. It stayed on during calibration and in the CPU-only runs, which use no DMA.
+
+**Cause.** The frame reader (`v_frmbuf_rd_0`) and the DMA's MM2S channel reach DDR through the same SmartConnect, which takes turns one burst at a time. The frame reader asks for 16 beats (128 bytes) per burst; the DMA asked for 256 beats (2 KB). While weights stream, the frame reader got about 1 burst in 17, the video output core's FIFO (1,024 pixels) ran dry, and `v_axi4s_vid_out_0` lost lock. Its `vtg_ce` output drives the timing generator's enable (`v_tc_0/gen_clken`), so losing lock stops HSYNC and VSYNC and the monitor drops the signal. With 125,400 calls back to back the monitor never resynchronized.
+
+**Fix.** MM2S burst size 16 beats, the same as the frame reader, so each gets an equal turn. One setting on `axi_dma_0` (Read Channel, Max Burst Size), in [hardware/fix_hdmi.tcl](../hardware/fix_hdmi.tcl) for the existing design and in [hardware/add_accel.tcl](../hardware/add_accel.tcl) for a rebuild. The S2MM burst was already 16.
+
+**Result.** The screen stays on through inference. Timing still met: WNS +0.120 ns (was +0.157), WHS +0.021 ns. No performance cost, since the accelerator's 8 bytes per cycle is the limit, not the burst length. It also frees 3 BRAM tiles (33.5 to 30.5); see Utilization. Log: [results/cnn/cnn_hls_int8_burst16.txt](../results/cnn/cnn_hls_int8_burst16.txt).
+
+| CNN, conv 1 + conv 2 on the accelerator | Burst 256 | Burst 16 |
+| --- | --- | --- |
+| Weights + MACs, cycles per call | 1,566 | 1,567 |
+| Send input, cycles per call | 735 | 735 |
+| All accelerator calls | 7,544 ms | 7,546 ms |
+| Total compute | 67,511 ms | 67,513 ms |
+| Accuracy, golden check | 100/100, PASS | 100/100, PASS |
+
+This is the "bus contention" the integration goal warns about: the accelerator and the display share one DDR port, and long bursts let one master lock out another. Short bursts make the sharing fair without costing throughput.
 
 ## Accelerator plan
 
@@ -449,9 +492,10 @@ Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnec
 - [ ] Compute the calibration scales offline (58% of CNN total compute).
 - [x] First convolution on the accelerator (pad 9 values to 16).
 - [x] Time the parts of each accelerator call (`ACCEL_TIMERS`).
+- [x] LANES sweep in HLS (1 to 32): 8 lanes chosen, wider is memory-bound.
 - [ ] Flush and invalidate only `n_out × 4` bytes of the result buffer per call.
 - [ ] Set `ACCEL_TIMERS 0` for the final timings.
-- [ ] Rebuild the bitstream with 16-beat MM2S bursts (`add_accel.tcl`) and check whether the HDMI output stays on during CNN inference.
+- [x] Rebuild the bitstream with 16-beat MM2S bursts: HDMI stays on during CNN inference, no performance cost.
 - [x] Decided against sending results straight to the CPU over a stream link: not worth it (at most 3% of total compute, needs a hardware rebuild).
 - [ ] Use the interrupt instead of polling.
 - [ ] Remove the retry diagnostics from verify mode.

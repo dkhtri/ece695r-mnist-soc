@@ -25,7 +25,7 @@ set_property -dict [list \
     CONFIG.c_m_axis_mm2s_tdata_width 64 \
     CONFIG.c_m_axi_s2mm_data_width 32 \
     CONFIG.c_s_axis_s2mm_tdata_width 32 \
-    CONFIG.c_mm2s_burst_size 256] [get_bd_cells axi_dma_0]
+    CONFIG.c_mm2s_burst_size 16] [get_bd_cells axi_dma_0]   ;# short bursts: see fix_hdmi.tcl
 set_property CONFIG.C_USE_INTERRUPT 1 [get_bd_cells microblaze_0]   ;# standard interrupts
 set_property -dict [list CONFIG.NUM_SI 6 CONFIG.NUM_MI 8] [get_bd_cells axi_smc]
 # 100 MHz fails timing at 83% LUT use. 89.888 MHz (1000 MHz VCO / 11.125) keeps the other clocks exact.

@@ -49,6 +49,7 @@ hls/**/hls/sim/
 hls/**/hls/impl/
 hls/**/csim/
 hls/**/build/
+hls/dense/sweep/
 hls/**/logs/
 hls/**/_ide/
 hls/**/*.o
