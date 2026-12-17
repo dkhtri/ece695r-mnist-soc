@@ -242,6 +242,10 @@ extern int kad_int8;
 extern int kad_accel;
 extern int kad_accel_fail;
 extern int kad_accel_bad;
+/* 1: time the four parts of each accelerator call (adds a little overhead) */
+extern int kad_accel_timing;
+extern unsigned long long kad_a_ticks[4], kad_a_calls;
+extern char *kad_a_name[4];
 extern unsigned long long kad_q_ticks[4];
 extern char *kad_q_name[4];
 

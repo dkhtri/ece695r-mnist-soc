@@ -14,7 +14,7 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
 | Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz |
-| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and `conv2d` accelerated. Total compute vs FP32: MLP 4.3x, CNN 4.1x |
+| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and both `conv2d` layers accelerated. Total compute vs FP32: MLP 4.3x, CNN 5.0x |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze with FPU (100 MHz for the baseline results; 89.888 MHz in the accelerator build) and 32 KB data cache, Vivado and Vitis 2023.2.
 
@@ -316,7 +316,7 @@ After acceleration the CPU-side steps dominate: quantizing the inputs (156 ms) a
 
 ### `conv2d` on the same accelerator
 
-`kad_conv_accel()` runs a convolution as one dense call per output position: the input patch (kh, kw, ci) is copied into an aligned buffer as `x`, and the filters, already stored in that order, are the weight rows. For the second convolution (32 to 32 channels, 3x3) that is `n_in = 288`, `n_out = 32`, 576 calls per image. No hardware change. The first convolution (1 input channel, 9 values, not a multiple of 8) stays on the CPU. The indexing was checked on the host against the CPU loops (18,432 of 18,432 outputs equal), and on the board verify mode reports 0 differing outputs.
+`kad_conv_accel()` runs a convolution as one dense call per output position: the input patch (kh, kw, ci) is copied into an aligned buffer as `x`, and the filters, already stored in that order, are the weight rows. For the second convolution (32 to 32 channels, 3x3) that is `n_in = 288`, `n_out = 32`, 576 calls per image. No hardware change. The first convolution (1 input channel, 9 values, not a multiple of 8) stayed on the CPU in this run; it was moved later (see below). The indexing was checked on the host against the CPU loops (18,432 of 18,432 outputs equal), and on the board verify mode reports 0 differing outputs.
 
 **CNN** ([results/cnn/cnn_hls_int8_lanes_conv2d.txt](../results/cnn/cnn_hls_int8_lanes_conv2d.txt)):
 
@@ -336,8 +336,75 @@ Where the 83 s now goes:
 | Convert outputs and quantize inputs (CPU) | 11,614 ms | 14% |
 | ReLU and max pooling (CPU) | 4,698 ms | 6% |
 
-- Estimate, not measured: the first convolution should take about 8 s of the 27 s, from its MAC count at the CPU's INT8 rate. That leaves about 19 s for 57,600 accelerator calls, about 30,000 cycles per call, against about 1,200 cycles of accelerator work. Driver overhead per call (cache maintenance, register writes and polling at `-O0`) now dominates the convolution.
+- An earlier estimate here (first convolution about 8 s, so about 30,000 cycles of driver overhead per call) was wrong. The call timers below measured about 6,500 cycles per call, and the first convolution on the CPU took about 20 s.
 - Calibration is now the largest single cost, because it runs the full FP32 network on 10 images.
+
+### Timers inside each accelerator call (17 December 2026)
+
+`ACCEL_TIMERS 1` in [mlp.c](mnist-mlp/src/mlp.c) and [mnist-cnn.c](mnist-cnn/src/mnist-cnn.c) splits every `kad_dense_accel()` call into four parts, using five cycle-counter readings in [kautodiff.c](kann/kautodiff.c):
+
+| Part | What it covers |
+| --- | --- |
+| Setup | Flush the input and the 512-byte result buffer, `mbar`, write `n_in`, `n_out`, `ap_start`, arm the S2MM channel |
+| Send input | MM2S DMA of `x` into the accelerator's BRAM, wait |
+| Weights + MACs | MM2S DMA of all weight rows, the MACs, the S2MM write of the sums to DDR, wait for both |
+| Read back | Invalidate the result buffer, `memcpy` the sums (the CPU reads them from DDR) |
+
+Outside the timed calls: patch copies and scattering results into output channels (`kad_conv_accel`), quantizing inputs and converting outputs. The timers add about 1% (84,087 ms against 83,081 ms total compute).
+
+Cycles per call:
+
+| Part | MLP, 200 calls | CNN conv 2, 57,800 calls | CNN conv 1 + conv 2, 125,400 calls |
+| --- | --- | --- | --- |
+| Setup | 1,823 | 1,700 | 1,558 |
+| Send input | 762 | 782 | 735 |
+| Weights + MACs | 4,253 | 2,330 | 1,566 |
+| Read back | 1,898 | 1,703 | 1,547 |
+| Total per call | 8,736 | 6,515 | 5,406 |
+| All calls | 19 ms | 4,190 ms | 7,544 ms |
+
+- Only "weights + MACs" depends on the layer size. Setup and read back are about 1,500 to 1,900 cycles whatever the layer, because they always flush or invalidate the full 512-byte result buffer.
+- In the CNN, about half of each call is cache maintenance, and the accelerator's own work is a minority.
+
+### First convolution on the accelerator (17 December 2026)
+
+The first convolution has 9 values per patch (3x3, one channel), and the accelerator needs `n_in` in multiples of 8. Each patch and each filter row is now padded with zeros to 16; the extra products are 0 and do not change the sums.
+
+| File | Change |
+| --- | --- |
+| [kann/kautodiff.c](kann/kautodiff.c) | `kad_pad8()`; `kad_int8_weights()` stores conv filters with rows padded to a multiple of 8 (zeros), one copy used by both the CPU loop and the accelerator; `kad_conv_accel()` zeroes the patch padding and sends the padded length; the `n_k % 8` check that kept conv 1 on the CPU is gone |
+
+Conv 1 is 676 calls per image (26 x 26 output positions, `n_in = 16`, `n_out = 32`), so 67,600 more calls. Checked on the host against the CPU loops (21,632 of 21,632 outputs equal for conv 1, 18,432 of 18,432 for conv 2); on the board 0 outputs differ and the golden check passes. Log: [results/cnn/cnn_hls_int8_conv1_conv2_timers.txt](../results/cnn/cnn_hls_int8_conv1_conv2_timers.txt). Both accelerator runs below have the timers on.
+
+| Metric | FP32 CPU @ 100 MHz | INT8 CPU @ 100 MHz | Conv 2 on accel @ 89.9 MHz | Conv 1 + conv 2 on accel @ 89.9 MHz | Speedup vs FP32 | Speedup vs INT8 CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| Total compute (incl. calibration) | 338,063 ms | 304,588 ms | 84,087 ms | **67,511 ms** | **5.0x** | 4.5x |
+| Inference kernels (`kann_apply1`) | 338,063 ms | 269,105 ms | 44,938 ms | 28,353 ms | 11.9x | 9.5x |
+| `conv2d` | 295,268 ms | 239,996 ms | 39,099 ms | 22,504 ms | 13.1x | 10.7x |
+| INT8 MACs | – | – | 28,289 ms | 11,746 ms | – | – |
+| End to end | 339,501 ms | 305,962 ms | 85,654 ms | 69,078 ms | 4.9x | 4.4x |
+
+- Moving conv 1 saved 16.5 s of INT8 MAC time for 3.4 s more accelerator calls, so conv 1 cost about 20 s on the CPU.
+- Of the 11.7 s of INT8 MAC time, 7.5 s is inside the accelerator calls; the other 4.2 s is patch copies, result scatter and loop overhead on the CPU.
+
+Where the 67.5 s now goes:
+
+| Part | Time | Share |
+| --- | --- | --- |
+| Calibration (10 images in FP32, plus weight quantization) | 39,157 ms | 58% |
+| INT8 MACs (7,544 ms of it inside accelerator calls) | 11,746 ms | 17% |
+| Quantize inputs and convert outputs (CPU) | 11,562 ms | 17% |
+| ReLU and max pooling (CPU) | 4,708 ms | 7% |
+
+### Why the results are not sent straight to the CPU
+
+The accelerator writes its sums to DDR with the S2MM DMA, and the CPU reads them back. The alternative is to stream them into the CPU directly (a MicroBlaze AXI4-Stream link, read with `get` instructions), skipping DDR and the cache invalidate. This is not worth doing, by the measurements above:
+
+- **The most it could save is small.** Read back is 1,547 cycles per call, 2,158 ms in total: 3.2% of total compute (7.6% of the inference kernels). Removing it completely would take total compute from 67.5 s to 65.4 s, 1.03x.
+- **It would not remove all of that.** The CPU still has to take the 32 sums one word at a time with a blocking `get`, in a loop at `-O0`, so the real saving is less than 2.2 s.
+- **It costs a hardware change.** The MicroBlaze is built without stream links (`C_FSL_LINKS = 0`). Adding one means editing the block design, routing the accelerator's output to the CPU instead of the DMA, and rebuilding at 83% LUT use, where 100 MHz already failed timing and 89.9 MHz meets it by 0.157 ns.
+- **A software change gets part of it for free.** Most of read back (and of setup) is cache maintenance on the full 512-byte result buffer. Flushing and invalidating only `n_out × 4` bytes (128 bytes for a convolution call) needs no hardware change. The saving is not measured yet.
+- **Larger costs remain elsewhere.** Calibration is 39 s (58%), and quantizing and converting on the CPU is 11.6 s (17%). Each is several times larger than all of read back.
 
 ## Accelerator plan
 
@@ -379,9 +446,13 @@ Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnec
 - [x] Write the MicroBlaze driver and update the Vitis platform from the new `.xsa`.
 - [x] Run `conv2d` on the accelerator.
 - [x] Save the CNN accelerator log in `results/`.
-- [ ] Compute the calibration scales offline (47% of CNN total compute).
-- [ ] Cut per-call overhead for `conv2d` (fewer, larger calls).
-- [ ] First convolution on the accelerator (pad 9 values to 16).
+- [ ] Compute the calibration scales offline (58% of CNN total compute).
+- [x] First convolution on the accelerator (pad 9 values to 16).
+- [x] Time the parts of each accelerator call (`ACCEL_TIMERS`).
+- [ ] Flush and invalidate only `n_out × 4` bytes of the result buffer per call.
+- [ ] Set `ACCEL_TIMERS 0` for the final timings.
+- [ ] Rebuild the bitstream with 16-beat MM2S bursts (`add_accel.tcl`) and check whether the HDMI output stays on during CNN inference.
+- [x] Decided against sending results straight to the CPU over a stream link: not worth it (at most 3% of total compute, needs a hardware rebuild).
 - [ ] Use the interrupt instead of polling.
 - [ ] Remove the retry diagnostics from verify mode.
 - [x] Record FP32 and INT8 board timings.
