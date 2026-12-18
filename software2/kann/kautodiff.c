@@ -10,6 +10,7 @@
 #include "xil_io.h"
 #include "xil_cache.h"
 #include "mb_interface.h" /* mbar() */
+#include "xil_exception.h" /* the interrupt handler table */
 #endif
 
 typedef struct {
@@ -599,11 +600,13 @@ int kad_accel_fail = 0;
 int kad_accel_bad = 0; /* verify mode: outputs that differ from the CPU */
 int kad_accel_timing = 0;
 unsigned long long kad_a_ticks[4], kad_a_calls;
-char *kad_a_name[4] = { "setup (flush, registers)", "send input (DMA)", "weights + MACs (DMA, accelerator)", "read back (invalidate, copy)" };
+int kad_accel_irq = 1;
+unsigned long long kad_a_busy; /* accelerator time: start to done interrupt (kad_accel_irq 1 and timers on) */
+char *kad_a_name[4] = { "setup (flush input, registers, start)", "wait for the input DMA (dense layers only)", "wait for the results (CPU stalled)", "read back (invalidate, copy out)" };
 unsigned long long kad_q_ticks[4];
 char *kad_q_name[4] = { "quantize weights (once)", "quantize inputs (CPU)", "int8 MACs", "convert or requantize outputs (CPU)" };
 float kad_q_max[KAD_MAX_Q]; /* calibrated input maxima, in kad_eval_marked() order; set offline or by kad_int8 = 1 */
-static struct { const kad_node_t *node; int8_t *w; float scale; } kad_qw[KAD_MAX_Q];
+static struct { const kad_node_t *node; int8_t *w; float scale; int8_t *pp[2]; void *pp_raw[2]; } kad_qw[KAD_MAX_Q]; /* pp: conv2d on the accelerator */
 
 /*
  * Fusion (kad_fuse = 1, INT8 inference only): a conv2d followed by ReLU, and optionally max
@@ -646,13 +649,18 @@ static int32_t kad_dot_int8(int n, const int8_t *x, const int8_t *y)
 
 #ifdef __MICROBLAZE__
 /*
- * INT8 dense layer on the FPGA accelerator (hls/dense). The registers are used directly, at the
- * addresses fixed in hardware/add_accel.tcl, and completion is polled. The accelerator reads x and
- * then the n_out weight rows from one stream, so x and the weights are sent as two transfers.
+ * INT8 dense and conv2d layers on the FPGA accelerator (hls/dense). The registers are used
+ * directly, at the addresses fixed in hardware/add_accel.tcl. The accelerator reads its input
+ * vectors and then the n_out weight rows from one stream, counting beats (it ignores TLAST).
  * The DMA does not see the D-cache: flush what it reads, invalidate what it writes.
+ *
+ * Completion: with kad_accel_irq = 1, the S2MM "transfer done" interrupt (axi_dma_0 s2mm_introut
+ * -> axi_intc_0 -> MicroBlaze) sets kad_acc_done, so the CPU never reads DMA registers in a loop.
+ * With 0, the DMA status register is polled, as before.
  */
 #define ACC_DMA  0x41E00000u /* AXI DMA: MM2S registers at +0x00, S2MM at +0x30 */
 #define ACC_CTRL 0x44A10000u /* mac_dense or mac_tile: AP_CTRL +0x00, n_in +0x10, n_out +0x18, n_pos +0x20 (mac_tile) */
+#define ACC_INTC 0x41200000u /* axi_intc_0: IER +0x08, IAR +0x0C, MER +0x1C; input 0 is the DMA's S2MM interrupt */
 #define ACC_MAX_OUT 128
 /*
  * Conv patches per call. It must match the bitstream: 4 with mac_tile (TILE = 4,
@@ -663,12 +671,16 @@ static int32_t kad_dot_int8(int n, const int8_t *x, const int8_t *y)
 /*
  * The 2023.2 BSP range routines miss one cache line: microblaze_flush_dcache_range skips the
  * last line of the range and microblaze_invalidate_dcache_range skips the first. So flush one
- * line past the data, and invalidate from one line before it. The result buffer has a spare
+ * line past the data, and invalidate from one line before it. Each result buffer has a spare
  * line on each side, so these extra lines never hold anything else.
  */
 #define ACC_LINE 16 /* D-cache line, bytes */
-static int32_t kad_acc_buf[ACC_LINE / 4 + ACC_MAX_OUT + ACC_LINE / 4] __attribute__((aligned(32)));
-#define kad_acc_out (kad_acc_buf + ACC_LINE / 4)
+#define ACC_RES_WORDS (ACC_LINE / 4 + ACC_MAX_OUT + ACC_LINE / 4)
+static int32_t kad_acc_buf[2][ACC_RES_WORDS] __attribute__((aligned(32))); /* two result buffers, for the pipeline */
+#define kad_acc_res(s) (kad_acc_buf[s] + ACC_LINE / 4)
+
+static volatile int kad_acc_done;
+static unsigned long long kad_acc_t0;
 
 static void kad_flush(const void *p, unsigned len) /* write back every line holding [p, p+len) */
 {
@@ -676,7 +688,37 @@ static void kad_flush(const void *p, unsigned len) /* write back every line hold
 	Xil_DCacheFlushRange(a, (u32)((UINTPTR)p + len - a + ACC_LINE));
 }
 
-static int kad_dma_wait(unsigned sr) /* wait for the transfer-done flag, 0 if it came */
+static void kad_acc_isr(void *arg)
+{
+	(void)arg;
+	Xil_Out32(ACC_DMA + 0x34, 0x1000); /* clear the DMA's done flag, which drops the interrupt line */
+	Xil_Out32(ACC_INTC + 0x0C, 1);     /* then acknowledge it in the interrupt controller */
+	if (kad_accel_timing) kad_a_busy += kad_now() - kad_acc_t0;
+	kad_acc_done = 1;
+}
+
+static int kad_acc_init(void) /* once: reset the DMA, enable its S2MM interrupt; the result buffers start clean */
+{
+	static int ready;
+	if (ready) return 0;
+	Xil_Out32(ACC_DMA + 0x00, 4); Xil_Out32(ACC_DMA + 0x30, 4);
+	while (Xil_In32(ACC_DMA + 0x00) & 4 || Xil_In32(ACC_DMA + 0x30) & 4);
+	Xil_Out32(ACC_DMA + 0x00, 1); /* MM2S run */
+	if (kad_accel_irq) {
+		/* the BSP built microblaze_register_handler() as C++, so it cannot be called from C; this sets the same entry */
+		Xil_ExceptionRegisterHandler(XIL_EXCEPTION_ID_INT, (Xil_ExceptionHandler)kad_acc_isr, 0);
+		Xil_Out32(ACC_INTC + 0x08, 1); /* enable input 0 */
+		Xil_Out32(ACC_INTC + 0x1C, 3); /* master enable, hardware interrupts on */
+		Xil_Out32(ACC_DMA + 0x30, 0x1001); /* S2MM run, interrupt on complete */
+		microblaze_enable_interrupts();
+	} else Xil_Out32(ACC_DMA + 0x30, 1);
+	kad_flush(kad_acc_buf, sizeof(kad_acc_buf)); /* .bss may be dirty in the cache: no dirty line may later overwrite a result */
+	mbar(1);
+	ready = 1;
+	return 0;
+}
+
+static int kad_dma_wait(unsigned sr) /* poll for the transfer-done flag, 0 if it came */
 {
 	long n;
 	for (n = 0; n < 100000000L; ++n) {
@@ -687,48 +729,70 @@ static int kad_dma_wait(unsigned sr) /* wait for the transfer-done flag, 0 if it
 	return -1;
 }
 
+static int kad_acc_wait(void) /* wait for the results: the interrupt flag, or polling */
+{
+	long n;
+	if (!kad_accel_irq) return kad_dma_wait(0x34);
+	for (n = 0; !kad_acc_done; ++n) /* reads a variable in the D-cache, not the bus */
+		if (n == 100000000L) return -1; /* no interrupt: DMA error or hang; the CPU then does the layer */
+	return 0;
+}
+
+static void kad_acc_regs(int n_in, int n_out, int n_pos) /* write only the sizes that changed */
+{
+	static int last[3] = { -1, -1, -1 };
+	if (n_in != last[0]) Xil_Out32(ACC_CTRL + 0x10, last[0] = n_in);
+	if (n_out != last[1]) Xil_Out32(ACC_CTRL + 0x18, last[1] = n_out);
+#if ACC_TILE > 1
+	if (n_pos != last[2]) Xil_Out32(ACC_CTRL + 0x20, last[2] = n_pos);
+#else
+	(void)n_pos;
+#endif
+}
+
+/* Start the kernel and the S2MM side: the results (n_out x n_pos words) go to result buffer s. */
+static void kad_acc_arm(int n_in, int n_out, int n_pos, int s)
+{
+	kad_acc_regs(n_in, n_out, n_pos);
+	kad_acc_done = 0;
+	if (kad_accel_timing) kad_acc_t0 = kad_now();
+	Xil_Out32(ACC_CTRL + 0x00, 1); /* ap_start */
+	Xil_Out32(ACC_DMA + 0x48, (UINTPTR)kad_acc_res(s));
+	Xil_Out32(ACC_DMA + 0x58, n_out * n_pos * 4); /* the length starts S2MM */
+}
+
+static void kad_acc_invalidate(int s, int n)
+{
+	Xil_DCacheInvalidateRange((UINTPTR)kad_acc_res(s) - ACC_LINE, n * 4 + ACC_LINE);
+}
+
 /*
- * n_pos input vectors (conv patches) of n_in values each, one after another in x, share the
- * weight rows. The result is n_out x n_pos: acc[j * n_pos + p]. Dense layers use n_pos = 1.
+ * Dense layer: x and the weights are in different places, so they are two MM2S transfers and
+ * the CPU waits between them. n_pos input vectors of n_in values each, one after another in x,
+ * share the weight rows. The result is n_out x n_pos: acc[j * n_pos + p].
  */
 static int kad_dense_accel(int n_in, int n_out, int n_pos, const int8_t *x, const int8_t *w, int32_t *acc)
 {
-	static int ready;
 	unsigned long long t[5] = {0};
-	if (!ready) { /* reset both DMA channels once */
-		Xil_Out32(ACC_DMA + 0x00, 4); Xil_Out32(ACC_DMA + 0x30, 4);
-		while (Xil_In32(ACC_DMA + 0x00) & 4 || Xil_In32(ACC_DMA + 0x30) & 4);
-		ready = 1;
-	}
+	if (kad_acc_init()) return -1;
 	if (n_out * n_pos > ACC_MAX_OUT || n_in > 4608 || (n_in & 7)) return -1;
 	if (n_pos < 1 || n_pos > ACC_TILE || (n_pos > 1 && n_in > ACC_TILE_IN)) return -1;
 	if (kad_accel_timing) t[0] = kad_now();
 	kad_flush(x, n_in * n_pos);
-	kad_flush(kad_acc_out, ACC_MAX_OUT * 4); /* no dirty line can later overwrite the result */
 	mbar(1); /* finish the write-backs before the DMA starts */
-
-	Xil_Out32(ACC_CTRL + 0x10, n_in);
-	Xil_Out32(ACC_CTRL + 0x18, n_out);
-#if ACC_TILE > 1
-	Xil_Out32(ACC_CTRL + 0x20, n_pos);
-#endif
-	Xil_Out32(ACC_CTRL + 0x00, 1); /* ap_start */
-	Xil_Out32(ACC_DMA + 0x30, 1); /* S2MM: run, then destination, then length starts it */
-	Xil_Out32(ACC_DMA + 0x48, (UINTPTR)kad_acc_out);
-	Xil_Out32(ACC_DMA + 0x58, n_out * n_pos * 4);
-	if (kad_accel_timing) t[1] = kad_now();
-	Xil_Out32(ACC_DMA + 0x00, 1); /* MM2S: x, all n_pos patches */
-	Xil_Out32(ACC_DMA + 0x18, (UINTPTR)x);
+	Xil_Out32(ACC_DMA + 0x04, 0x1000); /* clear an old MM2S done flag (conv calls do not wait for it) */
+	kad_acc_arm(n_in, n_out, n_pos, 0);
+	Xil_Out32(ACC_DMA + 0x18, (UINTPTR)x); /* MM2S: x, all n_pos vectors */
 	Xil_Out32(ACC_DMA + 0x28, n_in * n_pos);
+	if (kad_accel_timing) t[1] = kad_now();
 	if (kad_dma_wait(0x04)) return -1;
 	if (kad_accel_timing) t[2] = kad_now();
 	Xil_Out32(ACC_DMA + 0x18, (UINTPTR)w); /* MM2S: all weight rows */
 	Xil_Out32(ACC_DMA + 0x28, n_in * n_out);
-	if (kad_dma_wait(0x04) || kad_dma_wait(0x34)) return -1;
+	if (kad_dma_wait(0x04) || kad_acc_wait()) return -1;
 	if (kad_accel_timing) t[3] = kad_now();
-
-	Xil_DCacheInvalidateRange((UINTPTR)kad_acc_out - ACC_LINE, ACC_MAX_OUT * 4 + ACC_LINE);
-	memcpy(acc, kad_acc_out, n_out * n_pos * sizeof(int32_t));
+	kad_acc_invalidate(0, n_out * n_pos);
+	memcpy(acc, kad_acc_res(0), n_out * n_pos * sizeof(int32_t));
 	if (kad_accel_timing) {
 		int i;
 		t[4] = kad_now();
@@ -739,30 +803,61 @@ static int kad_dense_accel(int n_in, int n_out, int n_pos, const int8_t *x, cons
 }
 
 /*
- * INT8 conv2d (no padding) as dense calls over the output positions, up to ACC_TILE positions
- * per call: each input patch (kh, kw, ci), copied to a buffer, is one x, and the n_co filters,
- * already stored in that order, are the weight rows, shared by the patches of a call.
- * acc is n_co x oh x ow, as in kad_forward_int8().
+ * INT8 conv2d (no padding), pipelined. Each call takes up to ACC_TILE output positions: their
+ * input patches (kh, kw, ci; copied, padded to n_in) are the vectors, the n_co filters the
+ * weight rows. pp[0] and pp[1] are two copies of [patch space | weights] (kad_int8_weights()),
+ * so the patches end right where the weights start and one MM2S transfer sends both.
+ *
+ * While the accelerator works on tile t from one buffer, the CPU builds tile t + 1 in the
+ * other; after starting t + 1, it copies out the results of t. acc is n_co x oh x ow.
  */
-static int8_t kad_patch[4608] __attribute__((aligned(32)));
+#define ACC_PATCHES(n_in) (ACC_TILE * (n_in)) /* patch space before the weights in pp[] */
 static int kad_conv_accel(int n_co, int n_kh, int m, int n_oh, int n_ow, int w_in, int n_ci, int s_h, int s_w,
-		const int8_t *x, const int8_t *w, int32_t *acc)
+		const int8_t *x, int8_t *const pp[2], int32_t *acc)
 {
-	int32_t out[ACC_MAX_OUT];
-	int oh = 0, ow = 0, kh, co, p, pos, np, n_hw = n_oh * n_ow, n_in = kad_pad8(n_kh * m);
+	int oh = 0, ow = 0, n_hw = n_oh * n_ow, n_in = kad_pad8(n_kh * m), t, n_t, np[2] = {0, 0};
 	int tile = n_in <= ACC_TILE_IN && n_co * ACC_TILE <= ACC_MAX_OUT? ACC_TILE : 1;
-	for (p = 0; p < tile; ++p) /* padding: zeros, as in the weight rows */
-		memset(kad_patch + p * n_in + n_kh * m, 0, n_in - n_kh * m);
-	for (pos = 0; pos < n_hw; pos += np) {
-		np = n_hw - pos < tile? n_hw - pos : tile;
-		for (p = 0; p < np; ++p) { /* patch p is output position pos + p, at (oh, ow) */
-			for (kh = 0; kh < n_kh; ++kh) /* one row of the patch: kw x ci bytes, contiguous */
-				memcpy(kad_patch + p * n_in + kh * m, x + ((oh * s_h + kh) * w_in + ow * s_w) * n_ci, m);
-			if (++ow == n_ow) ow = 0, ++oh;
+	const int8_t *src[2] = {0, 0};
+	unsigned long long t0 = 0, t1;
+
+	if (!pp[0] || !pp[1] || n_co > ACC_MAX_OUT || n_in > 4608 || kad_acc_init()) return -1;
+	n_t = (n_hw + tile - 1) / tile;
+	for (t = -1; t < n_t; ++t) {
+		int s = t & 1, ns = s ^ 1, p, kh, co, pos;
+		if (t + 1 < n_t) { /* build tile t + 1 in buffer ns, ending where the weights start */
+			int8_t *b;
+			np[ns] = n_hw - (t + 1) * tile < tile? n_hw - (t + 1) * tile : tile;
+			src[ns] = b = pp[ns] + ACC_PATCHES(n_in) - np[ns] * n_in;
+			for (p = 0; p < np[ns]; ++p) { /* patch p: rows of kw x ci contiguous bytes; padding stays 0 */
+				for (kh = 0; kh < n_kh; ++kh)
+					memcpy(b + p * n_in + kh * m, x + ((oh * s_h + kh) * w_in + ow * s_w) * n_ci, m);
+				if (++ow == n_ow) ow = 0, ++oh;
+			}
 		}
-		if (kad_dense_accel(n_in, n_co, np, kad_patch, w, out)) return -1;
-		for (co = 0; co < n_co; ++co)
-			for (p = 0; p < np; ++p) acc[co * n_hw + pos + p] = out[co * np + p];
+		if (t >= 0) { /* tile t is running: wait for it */
+			if (kad_accel_timing) t0 = kad_now();
+			if (kad_acc_wait()) return -1;
+			if (kad_accel_timing) t1 = kad_now(), kad_a_ticks[2] += t1 - t0, t0 = t1;
+		}
+		if (t + 1 < n_t) { /* start tile t + 1: one transfer, patches then weights */
+			if (kad_accel_timing) t0 = kad_now();
+			kad_flush(src[ns], np[ns] * n_in);
+			mbar(1);
+			kad_acc_arm(n_in, n_co, np[ns], ns);
+			Xil_Out32(ACC_DMA + 0x18, (UINTPTR)src[ns]);
+			Xil_Out32(ACC_DMA + 0x28, (np[ns] + n_co) * n_in);
+			if (kad_accel_timing) t1 = kad_now(), kad_a_ticks[0] += t1 - t0, t0 = t1;
+			++kad_a_calls;
+		}
+		if (t >= 0) { /* copy out tile t while tile t + 1 runs */
+			const int32_t *r = kad_acc_res(s);
+			if (kad_accel_timing) t0 = kad_now();
+			kad_acc_invalidate(s, n_co * np[s]);
+			pos = t * tile;
+			for (co = 0; co < n_co; ++co)
+				for (p = 0; p < np[s]; ++p) acc[co * n_hw + pos + p] = r[co * np[s] + p];
+			if (kad_accel_timing) kad_a_ticks[3] += kad_now() - t0;
+		}
 	}
 	return 0;
 }
@@ -793,6 +888,17 @@ static void kad_int8_weights(kad_node_t *p, int k)
 	}
 #ifdef __MICROBLAZE__
 	kad_flush(kad_qw[k].w, n_w); /* the DMA reads these */
+	if (p->op == 16) { /* two [patch space | weights] buffers for the pipelined conv driver */
+		int s, n_pp = ACC_PATCHES(n_w / w->d[0]) + n_w;
+		for (s = 0; s < 2; ++s) {
+			free(kad_qw[k].pp_raw[s]);
+			kad_qw[k].pp_raw[s] = calloc(n_pp + 32, 1); /* patch padding stays 0 */
+			kad_qw[k].pp[s] = kad_qw[k].pp_raw[s]? (int8_t*)(((UINTPTR)kad_qw[k].pp_raw[s] + 31) & ~(UINTPTR)31) : 0;
+			if (!kad_qw[k].pp[s]) continue; /* kad_conv_accel() then fails, and the CPU does it */
+			memcpy(kad_qw[k].pp[s] + n_pp - n_w, kad_qw[k].w, n_w);
+			kad_flush(kad_qw[k].pp[s], n_pp);
+		}
+	}
 #endif
 	kad_qw[k].node = p;
 	kad_q_ticks[0] += kad_now() - t0;
@@ -917,7 +1023,7 @@ static void kad_forward_int8(kad_node_t *p, int k)
 		if (kad_accel && n_row <= 4608 && w->d[0] <= ACC_MAX_OUT) { /* conv 1: 9 values, padded to 16 */
 			hw = kad_accel == 2? (int32_t*)malloc(n_out * sizeof(int32_t)) : acc;
 			if (!hw || kad_conv_accel(w->d[0], w->d[2], m, p->d[2], p->d[3], q->d[3], q->d[1],
-					aux[0].stride, aux[1].stride, x, kad_qw[k].w, hw)) {
+					aux[0].stride, aux[1].stride, x, kad_qw[k].pp, hw)) {
 				++kad_accel_fail;
 				if (hw != acc) free(hw);
 				hw = 0;

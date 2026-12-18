@@ -14,7 +14,7 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
 | Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz; DMA bursts of 16 beats so HDMI stays on |
-| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and both `conv2d` layers accelerated, convolutions tiled 4 patches per call, scales calibrated offline. conv2d + ReLU + max pooling + requantization fused in software. Total compute vs FP32: MLP 7.9x, CNN 20.4x |
+| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and both `conv2d` layers accelerated, convolutions tiled 4 patches per call, scales calibrated offline. conv2d + ReLU + max pooling + requantization fused in software. Conv calls pipelined with the CPU, interrupt completion. Total compute vs FP32: MLP 8.0x, CNN 20.9x |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze with FPU (100 MHz for the baseline results; 89.888 MHz in the accelerator build) and 32 KB data cache, Vivado and Vitis 2023.2.
 
@@ -613,6 +613,67 @@ Where the CNN's 8.4 s went (inference kernels, 100 images):
 - The MLP is unchanged (388 against 384 ms, within run-to-run noise), as expected: it has no conv2d to fuse.
 - Doing the same step in the accelerator (stage 2) would remove most of the remaining 7.9 s. It would also send back one byte per output instead of four, which shrinks the read back, now 46% of each call.
 
+### Pipelined conv driver with interrupt completion (17 December 2026)
+
+Before: every accelerator call was start, spin on the DMA status register, read back. The CPU did nothing while the accelerator ran (2,698 of about 18,600 cycles per conv tile), and the accelerator did nothing while the CPU built the next patches.
+
+Now, for conv2d (31,300 of the 31,500 CNN calls):
+
+```
+CPU:   build tile 1 (A) | start A | build tile 2 (B) | wait | start B | copy out A, build tile 3 (A) | wait | start A ...
+Accel:                  |---- A computes ----|              |---- B computes ----|                       |---- ...
+```
+
+| Change | How |
+| --- | --- |
+| Two buffers, A and B | `kad_int8_weights()` makes two copies of each conv layer's buffer, laid out `[patch space \| weights]`. The CPU fills one while the DMA reads the other. Two result buffers likewise |
+| One DMA transfer per call | The patches are written so they end where the weights start, so one MM2S transfer sends both. This works with no hardware change because the kernel counts beats and ignores TLAST on its input. Before, the CPU had to wait for the patches before starting the weights |
+| Interrupt instead of polling | The DMA's S2MM done interrupt was already wired (`s2mm_introut` → `axi_intc_0` → MicroBlaze). The handler clears the DMA flag, acknowledges the interrupt controller and sets `kad_acc_done`. The CPU waits on that variable, in its cache, instead of reading a bus register in a loop |
+| Less work per call | The result buffers are flushed once at start-up, not on every call (the CPU only reads them). The size registers are written only when they change. Results are copied straight from the DMA buffer into place, without the extra `memcpy` |
+
+Dense layers (200 calls) keep two transfers, because x and the weights are in different places, but they also wait on the interrupt.
+
+The BSP's `microblaze_register_handler()` was compiled as C++ (its symbol is mangled), so C code cannot link to it. The driver uses `Xil_ExceptionRegisterHandler(XIL_EXCEPTION_ID_INT, ...)`, which sets the same table entry.
+
+| Switch | Meaning |
+| --- | --- |
+| `ACCEL_IRQ 1` | Interrupt completion (default). 0 polls the DMA status register; the conv pipeline stays on |
+
+**Timers** (with `ACCEL_TIMERS 1`) are renamed to match: setup (flush input, registers, start), wait for the input DMA (dense only), wait for the results (the CPU stall), read back (invalidate, copy out). New: "accelerator busy (start to done interrupt)", measured from the start in the driver to the interrupt handler, and the stall as a share of it. Building the patches is outside the driver timers, in "int8 MACs".
+
+**Host check.** A register-level model of the DMA, `mac_tile` (TILE 4) and the interrupt controller (scratch test, not in the repo) runs the real driver code with `__MICROBLAZE__` defined:
+
+| Model | Accelerator calls | MM2S transfers | Interrupts | Outputs differing from the CPU |
+| --- | --- | --- | --- | --- |
+| CNN, `ACCEL_IRQ` 1 / 0 | 31,500 | 31,700 (one per conv call, two per dense) | 31,500 / 0 | 0 of 1,000 / 0 of 1,000 |
+| MLP, `ACCEL_IRQ` 1 / 0 | 200 | 400 | 200 / 0 | 0 of 1,000 / 0 of 1,000 |
+
+All buffers sent by DMA are 8-byte aligned (the DMA has no realignment engine). In the model the accelerator finishes instantly, so the overlap itself is only checked on the board. `mb-gcc -O0` compiles both apps; every symbol the driver needs from the BSP exists as a C symbol.
+
+**Expected on the board:** about 1 to 1.5 s less for the CNN (16.6 s now): about 2,700 cycles per call of accelerator time hidden behind patch building, plus the removed flush and `memcpy`, minus the interrupt handler. The ceiling from overlap alone is the 0.94 s the accelerator is busy in total. The MLP changes little.
+
+**Board results** (`ACCEL_IRQ 1`, timers on; [results/cnn/cnn_hls_int8_tile4_pipelined_irq.txt](../results/cnn/cnn_hls_int8_tile4_pipelined_irq.txt), [results/mlp/mlp_hls_int8_tile4_pipelined_irq.txt](../results/mlp/mlp_hls_int8_tile4_pipelined_irq.txt)). Both pass with 100/100, no fallbacks; the interrupt works.
+
+| Model | Metric | FP32 CPU @ 100 MHz | Fused, polled | Fused, pipelined + interrupt | Speedup vs FP32 |
+| --- | --- | --- | --- | --- | --- |
+| CNN | Total compute | 338,063 ms | 16,556 ms | **16,213 ms** | **20.9x** |
+| CNN | Inference kernels (`kann_apply1`) | 338,063 ms | 14,796 ms | 14,450 ms | 23.4x |
+| CNN | End to end | 339,501 ms | 18,057 ms | 17,780 ms | 19.1x |
+| CNN | int8 MACs (driver + patch building) | – | 6,492 ms | 6,189 ms | – |
+| MLP | Total compute | 3,077 ms | 388 ms | 386 ms | 8.0x |
+
+| Overlap (CNN, 31,500 calls) | Value |
+| --- | --- |
+| Accelerator busy, start to done interrupt | 794 ms, 2,268 cycles per call |
+| CPU stalled waiting for it | 204 ms, 582 cycles per call: 25.7% of the busy time |
+| Hidden behind CPU work | 74% of the accelerator's time, about 590 ms |
+| DMA register reads while waiting | none (the loop reads `kad_acc_done`) |
+
+- **Overlap and interrupt completion work; the gain is small: 0.34 s (2%), below the 1 to 1.5 s estimated.** The accelerator is busy only 794 ms in total, so overlap could hide at most that, and it hid about 590 ms. The other savings did not show up: setup only went from 1,853 to 1,802 cycles per call, so the per-call result-buffer flush was cheap. The interrupt handler's cost is not in any driver timer: it runs in the middle of whatever the CPU is doing, and eats into the saving.
+- **The remaining conv stall is probably mostly measurement.** Between starting a call and waiting for it, the CPU copies out the previous tile and builds the next one, about 15,000 cycles, against 2,268 for the accelerator. The 582 cycles are probably mostly the two timer reads around the wait (likely, not measured separately).
+- **Dense layers cannot overlap** (MLP: stalled for 85.7% of the busy time). The next layer needs the result, and there is no other CPU work to do meanwhile.
+- **Read back is now the largest driver cost: 11,718 cycles per call, 4.1 s.** It now includes copying the 4 × 32 results into the NCHW accumulator array, which used to be outside the timers. Consecutive results land `n_hw × 4` bytes apart (2,304 for conv2), so each of the 128 writes probably touches a different cache line (likely, not measured).
+
 ## Accelerator plan
 
 ### Where the time goes
@@ -666,7 +727,7 @@ Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnec
 - [ ] Set `ACCEL_TIMERS 0` for the final timings.
 - [x] Rebuild the bitstream with 16-beat MM2S bursts: HDMI stays on during CNN inference, no performance cost.
 - [x] Decided against sending results straight to the CPU over a stream link: not worth it (at most 3% of total compute, needs a hardware rebuild).
-- [ ] Use the interrupt instead of polling.
+- [x] Use the interrupt instead of polling, and pipeline the conv calls with the CPU (`ACCEL_IRQ`): 74% of accelerator time hidden, CNN 16.2 s (20.9x), both PASS.
 - [ ] Remove the retry diagnostics from verify mode.
 - [x] Record FP32 and INT8 board timings.
 - [ ] Add power-of-two scales to the sweep.

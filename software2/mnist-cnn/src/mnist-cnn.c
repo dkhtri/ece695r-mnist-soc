@@ -19,6 +19,7 @@
 #define USE_HDMI_DISPLAY 1
 #define USE_ACCEL 1   /* 1: dense layers on the FPGA accelerator (needs USE_INT8 1); 2: also check each result against the CPU */
 #define ACCEL_TIMERS 1 /* 1: split the accelerator time into transfer and compute; 0 for final timings */
+#define ACCEL_IRQ 1    /* 1: the DMA done interrupt ends each accelerator call; 0: poll the DMA status */
 #define USE_INT8 1     /* 0: FP32 baseline */
 #define NUM_CALIB 10   /* images used to fix the static INT8 scales (on the board, when CALIB_OFFLINE is 0) */
 #define FUSE 1         /* 1: fuse conv2d + ReLU (+ max pooling) + requantization into one INT8 pass */
@@ -165,6 +166,7 @@ int main(int argc, char *argv[])
 		kad_clock = ece695r_timer_read; /* turn on per-kernel profiling */
 		kad_accel = USE_ACCEL;
 		kad_accel_timing = ACCEL_TIMERS;
+		kad_accel_irq = ACCEL_IRQ;
 #if USE_INT8
 		t0 = ece695r_timer_read();
 #if CALIB_OFFLINE
@@ -278,7 +280,7 @@ int main(int argc, char *argv[])
 		printf("[ACCEL] %d dense layers fell back to the CPU, %d outputs differed from the CPU\n", kad_accel_fail, kad_accel_bad);
 		if (kad_accel_timing && kad_a_calls) {
 			unsigned long long sum = kad_a_ticks[0] + kad_a_ticks[1] + kad_a_ticks[2] + kad_a_ticks[3];
-			printf("[INFO] Inside the %lu accelerator calls:\n", (unsigned long)kad_a_calls);
+			printf("[INFO] Driver time in the %lu accelerator calls:\n", (unsigned long)kad_a_calls);
 			for (i = 0; i < 4; ++i) {
 				unsigned share = (unsigned)(kad_a_ticks[i] * 1000u / sum);
 				ece695r_timer_report(kad_a_name[i], kad_a_ticks[i]);
@@ -286,6 +288,12 @@ int main(int argc, char *argv[])
 						share / 10, share % 10, (unsigned long)(kad_a_ticks[i] / kad_a_calls));
 			}
 			ece695r_timer_report("all accelerator calls", sum);
+			if (kad_a_busy) { /* overlap: how much of the accelerator's time the CPU spent waiting */
+				unsigned share = (unsigned)(kad_a_ticks[2] * 1000u / kad_a_busy);
+				ece695r_timer_report("accelerator busy (start to done interrupt)", kad_a_busy);
+				printf("[ACCEL] CPU stalled for %u.%u%% of the accelerator's busy time; the rest overlapped CPU work\n",
+						share / 10, share % 10);
+			}
 		}
 #endif
 		printf("[CHECK] %s: %d of %d predictions differ from the golden reference\n",

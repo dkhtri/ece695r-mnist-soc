@@ -255,6 +255,11 @@ extern int kad_accel_bad;
 extern int kad_accel_timing;
 extern unsigned long long kad_a_ticks[4], kad_a_calls;
 extern char *kad_a_name[4];
+/* conv2d calls are pipelined with the CPU (it builds the next patches and copies out the last results
+   while the accelerator runs). 1: the DMA's done interrupt signals each result; 0: poll the DMA status */
+extern int kad_accel_irq;
+/* With kad_accel_irq and timers on: accelerator time from start to the done interrupt, all calls */
+extern unsigned long long kad_a_busy;
 extern unsigned long long kad_q_ticks[4];
 extern char *kad_q_name[4];
 
