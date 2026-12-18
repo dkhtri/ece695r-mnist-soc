@@ -601,9 +601,21 @@ int kad_accel_timing = 0;
 unsigned long long kad_a_ticks[4], kad_a_calls;
 char *kad_a_name[4] = { "setup (flush, registers)", "send input (DMA)", "weights + MACs (DMA, accelerator)", "read back (invalidate, copy)" };
 unsigned long long kad_q_ticks[4];
-char *kad_q_name[4] = { "quantize weights (once)", "quantize inputs (CPU)", "int8 MACs", "convert outputs (CPU)" };
-static float kad_q_max[KAD_MAX_Q]; /* calibrated input maxima */
+char *kad_q_name[4] = { "quantize weights (once)", "quantize inputs (CPU)", "int8 MACs", "convert or requantize outputs (CPU)" };
+float kad_q_max[KAD_MAX_Q]; /* calibrated input maxima, in kad_eval_marked() order; set offline or by kad_int8 = 1 */
 static struct { const kad_node_t *node; int8_t *w; float scale; } kad_qw[KAD_MAX_Q];
+
+/*
+ * Fusion (kad_fuse = 1, INT8 inference only): a conv2d followed by ReLU, and optionally max
+ * pooling and the dropout switch, that feeds the next quantized layer, hands that layer its
+ * INT8 input directly. The skipped float steps (convert, ReLU, max pooling, select, quantize)
+ * give the same INT8 values bit for bit. kad_int8_prepare() makes the plan.
+ */
+int kad_fuse = 0;
+static struct { int next; const kad_node_t *pool; } kad_fz[KAD_MAX_Q]; /* per producer: consumer k, or -1 */
+static int8_t *kad_fz_in[KAD_MAX_Q];          /* per consumer: its INT8 input, written by the producer */
+static const kad_node_t *kad_fz_skip[3 * KAD_MAX_Q]; /* ReLU, max2d, select nodes not evaluated */
+static int kad_n_fz_skip;
 
 static unsigned long long kad_now(void) { return kad_clock? kad_clock() : 0; }
 static int kad_pad8(int n) { return (n + 7) & ~7; } /* the accelerator takes n_in in multiples of 8 */
@@ -640,8 +652,14 @@ static int32_t kad_dot_int8(int n, const int8_t *x, const int8_t *y)
  * The DMA does not see the D-cache: flush what it reads, invalidate what it writes.
  */
 #define ACC_DMA  0x41E00000u /* AXI DMA: MM2S registers at +0x00, S2MM at +0x30 */
-#define ACC_CTRL 0x44A10000u /* mac_dense: AP_CTRL +0x00, n_in +0x10, n_out +0x18 */
+#define ACC_CTRL 0x44A10000u /* mac_dense or mac_tile: AP_CTRL +0x00, n_in +0x10, n_out +0x18, n_pos +0x20 (mac_tile) */
 #define ACC_MAX_OUT 128
+/*
+ * Conv patches per call. It must match the bitstream: 4 with mac_tile (TILE = 4,
+ * hardware/swap_tile.tcl), 1 with mac_dense. Patches 2..4 hold at most ACC_TILE_IN values.
+ */
+#define ACC_TILE 4
+#define ACC_TILE_IN 512
 /*
  * The 2023.2 BSP range routines miss one cache line: microblaze_flush_dcache_range skips the
  * last line of the range and microblaze_invalidate_dcache_range skips the first. So flush one
@@ -669,7 +687,11 @@ static int kad_dma_wait(unsigned sr) /* wait for the transfer-done flag, 0 if it
 	return -1;
 }
 
-static int kad_dense_accel(int n_in, int n_out, const int8_t *x, const int8_t *w, int32_t *acc)
+/*
+ * n_pos input vectors (conv patches) of n_in values each, one after another in x, share the
+ * weight rows. The result is n_out x n_pos: acc[j * n_pos + p]. Dense layers use n_pos = 1.
+ */
+static int kad_dense_accel(int n_in, int n_out, int n_pos, const int8_t *x, const int8_t *w, int32_t *acc)
 {
 	static int ready;
 	unsigned long long t[5] = {0};
@@ -678,22 +700,26 @@ static int kad_dense_accel(int n_in, int n_out, const int8_t *x, const int8_t *w
 		while (Xil_In32(ACC_DMA + 0x00) & 4 || Xil_In32(ACC_DMA + 0x30) & 4);
 		ready = 1;
 	}
-	if (n_out > ACC_MAX_OUT || n_in > 4608 || (n_in & 7)) return -1;
+	if (n_out * n_pos > ACC_MAX_OUT || n_in > 4608 || (n_in & 7)) return -1;
+	if (n_pos < 1 || n_pos > ACC_TILE || (n_pos > 1 && n_in > ACC_TILE_IN)) return -1;
 	if (kad_accel_timing) t[0] = kad_now();
-	kad_flush(x, n_in);
+	kad_flush(x, n_in * n_pos);
 	kad_flush(kad_acc_out, ACC_MAX_OUT * 4); /* no dirty line can later overwrite the result */
 	mbar(1); /* finish the write-backs before the DMA starts */
 
 	Xil_Out32(ACC_CTRL + 0x10, n_in);
 	Xil_Out32(ACC_CTRL + 0x18, n_out);
+#if ACC_TILE > 1
+	Xil_Out32(ACC_CTRL + 0x20, n_pos);
+#endif
 	Xil_Out32(ACC_CTRL + 0x00, 1); /* ap_start */
 	Xil_Out32(ACC_DMA + 0x30, 1); /* S2MM: run, then destination, then length starts it */
 	Xil_Out32(ACC_DMA + 0x48, (UINTPTR)kad_acc_out);
-	Xil_Out32(ACC_DMA + 0x58, n_out * 4);
+	Xil_Out32(ACC_DMA + 0x58, n_out * n_pos * 4);
 	if (kad_accel_timing) t[1] = kad_now();
-	Xil_Out32(ACC_DMA + 0x00, 1); /* MM2S: x */
+	Xil_Out32(ACC_DMA + 0x00, 1); /* MM2S: x, all n_pos patches */
 	Xil_Out32(ACC_DMA + 0x18, (UINTPTR)x);
-	Xil_Out32(ACC_DMA + 0x28, n_in);
+	Xil_Out32(ACC_DMA + 0x28, n_in * n_pos);
 	if (kad_dma_wait(0x04)) return -1;
 	if (kad_accel_timing) t[2] = kad_now();
 	Xil_Out32(ACC_DMA + 0x18, (UINTPTR)w); /* MM2S: all weight rows */
@@ -702,7 +728,7 @@ static int kad_dense_accel(int n_in, int n_out, const int8_t *x, const int8_t *w
 	if (kad_accel_timing) t[3] = kad_now();
 
 	Xil_DCacheInvalidateRange((UINTPTR)kad_acc_out - ACC_LINE, ACC_MAX_OUT * 4 + ACC_LINE);
-	memcpy(acc, kad_acc_out, n_out * sizeof(int32_t));
+	memcpy(acc, kad_acc_out, n_out * n_pos * sizeof(int32_t));
 	if (kad_accel_timing) {
 		int i;
 		t[4] = kad_now();
@@ -713,24 +739,31 @@ static int kad_dense_accel(int n_in, int n_out, const int8_t *x, const int8_t *w
 }
 
 /*
- * INT8 conv2d (no padding) as one dense call per output position: the input patch (kh, kw, ci),
- * copied to a buffer, is x, and the n_co filters, already stored in that order, are the weight
- * rows. acc is n_co x oh x ow, as in kad_forward_int8().
+ * INT8 conv2d (no padding) as dense calls over the output positions, up to ACC_TILE positions
+ * per call: each input patch (kh, kw, ci), copied to a buffer, is one x, and the n_co filters,
+ * already stored in that order, are the weight rows, shared by the patches of a call.
+ * acc is n_co x oh x ow, as in kad_forward_int8().
  */
 static int8_t kad_patch[4608] __attribute__((aligned(32)));
 static int kad_conv_accel(int n_co, int n_kh, int m, int n_oh, int n_ow, int w_in, int n_ci, int s_h, int s_w,
 		const int8_t *x, const int8_t *w, int32_t *acc)
 {
 	int32_t out[ACC_MAX_OUT];
-	int oh, ow, kh, co, n_in = kad_pad8(n_kh * m);
-	memset(kad_patch + n_kh * m, 0, n_in - n_kh * m); /* padding: zeros, as in the weight rows */
-	for (oh = 0; oh < n_oh; ++oh)
-		for (ow = 0; ow < n_ow; ++ow) {
+	int oh = 0, ow = 0, kh, co, p, pos, np, n_hw = n_oh * n_ow, n_in = kad_pad8(n_kh * m);
+	int tile = n_in <= ACC_TILE_IN && n_co * ACC_TILE <= ACC_MAX_OUT? ACC_TILE : 1;
+	for (p = 0; p < tile; ++p) /* padding: zeros, as in the weight rows */
+		memset(kad_patch + p * n_in + n_kh * m, 0, n_in - n_kh * m);
+	for (pos = 0; pos < n_hw; pos += np) {
+		np = n_hw - pos < tile? n_hw - pos : tile;
+		for (p = 0; p < np; ++p) { /* patch p is output position pos + p, at (oh, ow) */
 			for (kh = 0; kh < n_kh; ++kh) /* one row of the patch: kw x ci bytes, contiguous */
-				memcpy(kad_patch + kh * m, x + ((oh * s_h + kh) * w_in + ow * s_w) * n_ci, m);
-			if (kad_dense_accel(n_in, n_co, kad_patch, w, out)) return -1;
-			for (co = 0; co < n_co; ++co) acc[(co * n_oh + oh) * n_ow + ow] = out[co];
+				memcpy(kad_patch + p * n_in + kh * m, x + ((oh * s_h + kh) * w_in + ow * s_w) * n_ci, m);
+			if (++ow == n_ow) ow = 0, ++oh;
 		}
+		if (kad_dense_accel(n_in, n_co, np, kad_patch, w, out)) return -1;
+		for (co = 0; co < n_co; ++co)
+			for (p = 0; p < np; ++p) acc[co * n_hw + pos + p] = out[co * np + p];
+	}
 	return 0;
 }
 #endif
@@ -765,6 +798,44 @@ static void kad_int8_weights(kad_node_t *p, int k)
 	kad_q_ticks[0] += kad_now() - t0;
 }
 
+/*
+ * Fused output of conv2d k: ReLU, optional max pooling, and quantization with the next layer's
+ * scale, straight from the INT32 sums (NCHW). Pooling the sums first gives the same result,
+ * because multiplying by f > 0 and ReLU keep the order. The next conv2d reads channels-last;
+ * a cmul reads the flattened NCHW map, as select does.
+ */
+static void kad_fuse_out(const kad_node_t *p, int k, const int32_t *acc, float f)
+{
+	int nx = kad_fz[k].next, n_co = p->d[1], n_h = p->d[2], n_w = p->d[3], n_hw = n_h * n_w, co, i, j;
+	float scale = kad_q_max[nx] > 0.0f? kad_q_max[nx] / 127.0f : 1.0f, inv = 1.0f / scale; /* as the next layer computes it */
+	int8_t *y = kad_fz_in[nx];
+	const kad_node_t *pool = kad_fz[k].pool;
+
+	if (!pool) {
+		for (co = 0; co < n_co; ++co)
+			for (j = 0; j < n_hw; ++j) {
+				float v = acc[co * n_hw + j] * f;
+				y[j * n_co + co] = v > 0.0f? kad_to_int8(v, inv) : 0;
+			}
+	} else {
+		const conv_conf_t *aux = (const conv_conf_t*)pool->ptr;
+		int ph = pool->d[2], pw = pool->d[3], a, b;
+		for (co = 0; co < n_co; ++co)
+			for (i = 0; i < ph; ++i)
+				for (j = 0; j < pw; ++j) {
+					int32_t m = INT32_MIN;
+					float v;
+					for (a = 0; a < aux[0].kernel_size; ++a)
+						for (b = 0; b < aux[1].kernel_size; ++b) {
+							int r = i * aux[0].stride + a, c = j * aux[1].stride + b;
+							if (r < n_h && c < n_w && acc[co * n_hw + r * n_w + c] > m) m = acc[co * n_hw + r * n_w + c];
+						}
+					v = m * f;
+					y[(co * ph + i) * pw + j] = v > 0.0f? kad_to_int8(v, inv) : 0;
+				}
+	}
+}
+
 static void kad_forward_int8(kad_node_t *p, int k)
 {
 	kad_node_t *q = p->child[0], *w = p->child[1];
@@ -784,12 +855,14 @@ static void kad_forward_int8(kad_node_t *p, int k)
 	}
 	scale = kad_q_max[k] > 0.0f? kad_q_max[k] / 127.0f : 1.0f;
 	inv = 1.0f / scale;
-	x = (int8_t*)malloc(n_in);
+	x = kad_fuse && kad_fz_in[k]? kad_fz_in[k] : (int8_t*)malloc(n_in); /* fused: the producer made it */
 	acc = (int32_t*)calloc(n_out, sizeof(int32_t));
 	assert(x && acc);
 
 	t0 = kad_now();
-	if (p->op == 3) {
+	if (x == kad_fz_in[k]) {
+		/* already INT8, in the order this layer reads */
+	} else if (p->op == 3) {
 		for (i = 0; i < n_in; ++i) x[i] = kad_to_int8(q->x[i], inv);
 	} else { /* NCHW to channels-last */
 		int c, j, n_c = q->d[1], n_hw = q->d[2] * q->d[3];
@@ -801,7 +874,7 @@ static void kad_forward_int8(kad_node_t *p, int k)
 	t1 = kad_now();
 	if (p->op == 3) {
 #ifdef __MICROBLAZE__
-		if (!kad_accel || kad_dense_accel(n_in, n_out, x, kad_qw[k].w, acc)) {
+		if (!kad_accel || kad_dense_accel(n_in, n_out, 1, x, kad_qw[k].w, acc)) {
 			kad_accel_fail += kad_accel;
 #endif
 		for (i = 0; i < n_out; ++i) acc[i] = kad_dot_int8(n_in, x, kad_qw[k].w + i * n_in);
@@ -821,10 +894,10 @@ static void kad_forward_int8(kad_node_t *p, int k)
 			}
 			if (nb && retries < 4) { /* same call again, long after the data was flushed */
 				++retries;
-				if (kad_dense_accel(n_in, n_out, x, kad_qw[k].w, again)) na = -1;
+				if (kad_dense_accel(n_in, n_out, 1, x, kad_qw[k].w, again)) na = -1;
 				else for (i = 0; i < n_out; ++i) na += again[i] != ref[i];
 				Xil_DCacheFlush(); /* then again after writing back the whole D-cache */
-				if (kad_dense_accel(n_in, n_out, x, kad_qw[k].w, again)) nf = -1;
+				if (kad_dense_accel(n_in, n_out, 1, x, kad_qw[k].w, again)) nf = -1;
 				else for (i = 0; i < n_out; ++i) nf += again[i] != ref[i];
 				printf("[ACCEL] n_in %d: %d of %d outputs wrong; same call again: %d wrong; after flushing the whole D-cache: %d wrong\n",
 						n_in, nb, n_out, na, nf);
@@ -871,11 +944,86 @@ static void kad_forward_int8(kad_node_t *p, int k)
 	}
 
 	t2 = kad_now();
-	for (i = 0; i < n_out; ++i) p->x[i] = acc[i] * (scale * kad_qw[k].scale);
+	if (kad_fuse && kad_fz[k].next > k) /* 0 when no plan was made */
+		kad_fuse_out(p, k, acc, scale * kad_qw[k].scale);
+	else
+		for (i = 0; i < n_out; ++i) p->x[i] = acc[i] * (scale * kad_qw[k].scale);
 	kad_q_ticks[1] += t1 - t0;
 	kad_q_ticks[2] += t2 - t1;
 	kad_q_ticks[3] += kad_now() - t2;
-	free(x); free(acc);
+	if (x != kad_fz_in[k]) free(x);
+	free(acc);
+}
+
+static int kad_is(const kad_node_t *p, const char *op) { return p->n_child && strcmp(kad_op_name[p->op], op) == 0; }
+
+/* Nodes that read q, not counting dropout (unused in inference; checked at the select). Returns the count, *u the last. */
+static int kad_users(int n, kad_node_t **a, const kad_node_t *q, kad_node_t **u)
+{
+	int i, j, c = 0;
+	for (i = 0; i < n; ++i)
+		for (j = 0; j < a[i]->n_child; ++j)
+			if (a[i]->child[j] == q && !kad_is(a[i], "dropout")) { *u = a[i], ++c; break; }
+	return c;
+}
+
+static void kad_fuse_plan(int n, kad_node_t **a, kad_node_t **qn, int nq)
+{
+	int k, nx;
+	for (k = 0; k < KAD_MAX_Q; ++k) free(kad_fz_in[k]), kad_fz_in[k] = 0, kad_fz[k].next = -1;
+	kad_n_fz_skip = 0;
+	for (k = 0; k < nq; ++k) {
+		kad_node_t *cur = qn[k], *u = 0, *relu, *pool = 0, *sel = 0;
+		if (!kad_is(cur, "conv2d") || kad_users(n, a, cur, &u) != 1 || !kad_is(u, "relu")) continue;
+		relu = cur = u;
+		for (;;) { /* walk on through max2d and select; u ends as the consumer, or 0 */
+			if (kad_users(n, a, cur, &u) != 1) { u = 0; break; }
+			if (!pool && !sel && kad_is(u, "max2d")) {
+				conv_conf_t *aux = (conv_conf_t*)u->ptr;
+				if (aux[0].pad[0] || aux[0].pad[1] || aux[1].pad[0] || aux[1].pad[1]) { u = 0; break; }
+				pool = cur = u;
+			} else if (!sel && kad_is(u, "select")) {
+				int which = *(int32_t*)u->ptr;
+				if (which < 0) which += u->n_child;
+				if (u->child[which] != cur) { u = 0; break; } /* dropout selected: training mode */
+				sel = cur = u;
+			} else break;
+		}
+		if (u == 0) continue;
+		for (nx = k + 1; nx < nq && qn[nx] != u; ++nx);
+		if (nx == nq || u->child[0] != cur) continue;
+		if (kad_is(u, "conv2d")? pool || sel : !kad_is(u, "cmul")) continue; /* conv2d reads channels-last, unpooled */
+		kad_fz[k].next = nx, kad_fz[k].pool = pool;
+		kad_fz_in[nx] = (int8_t*)malloc(kad_len(cur));
+		assert(kad_fz_in[nx]);
+		kad_fz_skip[kad_n_fz_skip++] = relu;
+		if (pool) kad_fz_skip[kad_n_fz_skip++] = pool;
+		if (sel) kad_fz_skip[kad_n_fz_skip++] = sel;
+	}
+}
+
+/* Quantize the weights of every cmul and conv2d node now, numbered as kad_eval_marked() numbers them; plan the fusion. */
+void kad_int8_prepare(int n, kad_node_t **a)
+{
+	kad_node_t *qn[KAD_MAX_Q];
+	int i, k = 0;
+	for (i = 0; i < n; ++i)
+		if (a[i]->n_child && (a[i]->op == 3 || a[i]->op == 16)) {
+			assert(k < KAD_MAX_Q);
+			kad_int8_weights(a[i], k);
+			qn[k++] = a[i];
+		}
+	kad_fuse_plan(n, a, qn, k);
+}
+
+int kad_fuse_layers(void) { return kad_fuse? kad_n_fz_skip : 0; }
+
+static int kad_fz_skipped(const kad_node_t *p)
+{
+	int i;
+	for (i = 0; i < kad_n_fz_skip; ++i)
+		if (kad_fz_skip[i] == p) return 1;
+	return 0;
 }
 
 void kad_eval_marked(int n, kad_node_t **a)
@@ -884,7 +1032,9 @@ void kad_eval_marked(int n, kad_node_t **a)
 	kad_propagate_marks(n, a);
 	for (i = 0; i < n; ++i)
 		if (a[i]->n_child && a[i]->tmp > 0) {
-			unsigned long long t0 = kad_clock? kad_clock() : 0;
+			unsigned long long t0;
+			if (kad_fuse && kad_int8 == 2 && kad_fz_skipped(a[i])) continue; /* done by the fused producer */
+			t0 = kad_clock? kad_clock() : 0;
 			if (kad_quant_bits && (a[i]->op == 3 || a[i]->op == 16)) /* cmul, conv2d */
 				kad_forward_quant(a[i]);
 			else if (kad_int8 && (a[i]->op == 3 || a[i]->op == 16))

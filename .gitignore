@@ -93,3 +93,4 @@ software*/**/*.elf
 software*/**/*.elf.size
 software*/**/*.bin
 software*/**/*.out
+hls/dense/tile/*.log

@@ -14,7 +14,7 @@ This file records the changes made to the baseline MLP and CNN inference code, w
 | Conversion inside the accelerator (stage 2) | Not started, needs the accelerator |
 | HLS dense kernel (phase 1) | Passes C simulation and RTL co-simulation |
 | Block design with DMA and accelerator | Built on `hardware/soc` with timing met at 89.888 MHz; DMA bursts of 16 beats so HDMI stays on |
-| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and both `conv2d` layers accelerated. Total compute vs FP32: MLP 4.3x, CNN 5.0x |
+| Software driver for the accelerator | Working on the board after fixing the BSP cache-flush bug; dense and both `conv2d` layers accelerated, convolutions tiled 4 patches per call, scales calibrated offline. conv2d + ReLU + max pooling + requantization fused in software. Total compute vs FP32: MLP 7.9x, CNN 20.4x |
 
 Platform: Spartan-7 `xc7s50`, classic MicroBlaze with FPU (100 MHz for the baseline results; 89.888 MHz in the accelerator build) and 32 KB data cache, Vivado and Vitis 2023.2.
 
@@ -237,7 +237,57 @@ All five have the same estimated clock period, 8.1 ns (about 124 MHz).
 - **Effect on the whole CNN.** Estimated: about 61.8 s total compute with P = 4, against 67.5 s now (about 8% less). The calibration (39 s) and the CPU steps are unchanged.
 - **P = 1 costs about 350 LUTs more than `mac_dense`.** That is the extra patch buffer and the output loop, which exist even when unused.
 
-**Not done yet.** These are HLS estimates; nothing tiled is on the board. Using it needs the IP repackaged and added in place of `mac_dense`, a rebuild, and a driver change: `kad_conv_accel()` would build P patches per call, set `n_pos`, and scatter P × 32 sums. The result buffer (128 sums) holds P = 4 for conv calls.
+### Tiled kernel P = 4 on the board (17 December 2026)
+
+| Step | State |
+| --- | --- |
+| IP: [hls/dense/tile/hls_config.cfg](../hls/dense/tile/hls_config.cfg) (`TILE=4`), packaged to `hls/dense/tile/build/hls/impl/ip` | Done. C simulation and RTL co-simulation pass (CNN dense 1: 75,624 cycles). Registers as `mac_dense`, plus `n_pos` at 0x20 |
+| Block design: [hardware/swap_tile.tcl](../hardware/swap_tile.tcl) replaces `mac_dense_0` with `mac_tile_0`, same connections and address | Tested on a copy of the project: no errors or critical warnings |
+| Driver: `ACC_TILE 4` in [kautodiff.c](kann/kautodiff.c). `kad_dense_accel()` takes `n_pos` patches (dense layers pass 1); `kad_conv_accel()` builds up to 4 patches per call and scatters the 4 × 32 sums | Done. Host test against the CPU loops: 0 of 21,632 (conv 1) and 0 of 18,432 (conv 2) outputs differ, 169 and 144 calls |
+| Rebuild | Done. Timing met: WNS +0.123 ns, WHS +0.029 ns |
+| Board run (CNN) | 100/100, golden check PASS, 0 outputs differ from the CPU |
+
+`ACC_TILE` must match the bitstream: 4 with `mac_tile`, 1 with `mac_dense`. With 4 on the old bitstream, conv calls hang until the DMA wait times out and then fall back to the CPU.
+
+**Results** ([results/cnn/cnn_hls_int8_tile4.txt](../results/cnn/cnn_hls_int8_tile4.txt), timers on in both runs):
+
+| Metric | FP32 CPU @ 100 MHz | `mac_dense` (P = 1) | `mac_tile` (P = 4) | Change | Speedup vs FP32 |
+| --- | --- | --- | --- | --- | --- |
+| Total compute (incl. calibration) | 338,063 ms | 67,513 ms | **62,405 ms** | −5.1 s (7.6%) | **5.4x** |
+| Inference kernels (`kann_apply1`) | 338,063 ms | 28,355 ms | 23,247 ms | 1.22x | 14.5x |
+| `conv2d` | 295,268 ms | 22,506 ms | 17,398 ms | 1.29x | 17.0x |
+| End to end | 339,501 ms | 69,079 ms | 63,972 ms | | 5.3x |
+| INT8 MACs (calls + patches + scatter) | – | 11,748 ms | 6,640 ms | 1.77x | – |
+| Accelerator calls | – | 125,400 | 31,500 | 4x fewer | – |
+| Time inside the calls | – | 7,546 ms | 3,048 ms | 2.5x | – |
+
+Cycles per call:
+
+| Part | P = 1 | P = 4 | Why it changed |
+| --- | --- | --- | --- |
+| Setup | 1,559 | 1,955 | Flushes 4 patches instead of 1 |
+| Send input | 735 | 781 | 4 patches per DMA transfer, still mostly fixed cost |
+| Weights + MACs | 1,567 | 1,917 | Kernel does 4x the MACs per weight beat; about 1,745 cycles of kernel time per conv 2 call |
+| Read back | 1,547 | 4,045 | Copies 4 x 32 sums instead of 32; after the invalidate each line is read from DDR (likely cause, not measured separately) |
+| Total per call | 5,408 | 8,698 | 1.6x the cost for 4x the work |
+
+- **The estimate held for the total, not the parts.** The model predicted about 61.8 s total and 2.1 s in the calls; the board gave 62.4 s and 3.0 s. It assumed fixed costs per call, but read back grew 2.6x with the 4x larger result.
+- **Hardware cost: 24 DSPs, 449 LUTs, 455 FFs and 3 BRAM tiles** over the burst-16 build, against 1,100 LUTs estimated by HLS. Timing margin is unchanged (+0.123 ns).
+- **Read back is now the largest part of each call (46.5%).** Invalidating and copying only the `n_out × n_pos` sums that were written, instead of the whole 512-byte buffer, is the next small driver fix.
+- The measured points (P = 1 and P = 4) are on the Pareto plot as orange diamonds.
+
+**MLP on the tiled bitstream** ([results/mlp/mlp_hls_int8_tile4.txt](../results/mlp/mlp_hls_int8_tile4.txt)): dense layers send one patch (`n_pos = 1`), so the MLP should behave as on `mac_dense`. It does: 100/100, golden check PASS, no fallback to the CPU.
+
+| MLP, timers on | `mac_dense` | `mac_tile` |
+| --- | --- | --- |
+| Total compute | 723 ms | 725 ms |
+| All accelerator calls (200) | 19 ms | 19 ms |
+| Setup, cycles per call | 1,823 | 1,917 |
+| Send input | 762 | 776 |
+| Weights + MACs | 4,253 | 4,304 |
+| Read back | 1,898 | 1,716 |
+
+The differences are within run-to-run noise plus the extra `n_pos` register write and the 1-patch output loop. Tiling has nothing to share in the MLP (each weight is used once per image), so no gain was expected.
 
 ## Block design with the accelerator (phase 2, 15 December 2026)
 
@@ -249,7 +299,7 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 | --- | --- |
 | 0x41E00000 | AXI DMA registers |
 | 0x41200000 | Interrupt controller |
-| 0x44A10000 | `mac_dense` control |
+| 0x44A10000 | `mac_dense` control (`mac_tile` in the current build) |
 | 0x80000000 | DDR, visible to the DMA |
 
 ### Timing closure on the real project
@@ -260,7 +310,8 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 | `hardware/soc`, default directives | 100 MHz | -0.151 ns, 9 endpoints | Failed |
 | `hardware/soc`, `ExtraTimingOpt` placement, `Explore` routing, `phys_opt` | 100 MHz | -0.162 ns, 6 endpoints | Failed |
 | `hardware/soc`, clock lowered | 89.888 MHz | **+0.157 ns** (WHS +0.010 ns, 0 of 107,707 endpoints failing) | **Met** |
-| `hardware/soc`, DMA MM2S burst 16 (HDMI fix, 17 December) | 89.888 MHz | **+0.120 ns** (WHS +0.021 ns, 0 of 107,479 endpoints failing) | **Met**, current bitstream |
+| `hardware/soc`, DMA MM2S burst 16 (HDMI fix, 17 December) | 89.888 MHz | **+0.120 ns** (WHS +0.021 ns, 0 of 107,479 endpoints failing) | **Met** |
+| `hardware/soc`, tiled kernel `mac_tile` P = 4 (17 December) | 89.888 MHz | **+0.123 ns** (WHS +0.029 ns, 0 of 110,714 endpoints failing) | **Met**, current bitstream |
 
 - The failures were in the original logic, not in the accelerator: the DDR memory controller calibration (-0.151 ns) in the first run, and the MicroBlaze MMU/TLB paths (-0.162 ns) in the second. At 83% LUT use the placement is crowded, so existing marginal paths tipped over.
 - Requesting exactly 90 MHz made the clock wizard move its VCO to 990 MHz, which shifted the DDR clocks to 198 and 330 MHz and the HDMI clocks to 24.75 and 123.75 MHz. That build was not used.
@@ -270,14 +321,14 @@ The scripts were first tested on a copy of the project, imported as `~/project_1
 
 ### Utilization
 
-| Resource | Baseline | With accelerator | With accelerator, DMA burst 16 (current) | Available | Used (current) |
-| --- | --- | --- | --- | --- | --- |
-| Slice LUTs | 20,506 | 27,182 | 27,175 | 32,600 | 83.4% |
-| Slice registers | not recorded | 33,126 | 33,076 | 65,200 | 50.7% |
-| Block RAM tiles | not recorded | 33.5 | 30.5 | 75 | 40.7% |
-| DSPs | 7 | 15 | 15 | 120 | 12.5% |
+| Resource | Baseline | With accelerator | DMA burst 16 | Tiled kernel, P = 4 (current) | Available | Used (current) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Slice LUTs | 20,506 | 27,182 | 27,175 | 27,624 | 32,600 | 84.7% |
+| Slice registers | not recorded | 33,126 | 33,076 | 33,531 | 65,200 | 51.4% |
+| Block RAM tiles | not recorded | 33.5 | 30.5 | 33.5 | 75 | 44.7% |
+| DSPs | 7 | 15 | 15 | 39 | 120 | 32.5% |
 
-Reports: [results/builds/accel_build_reports_90MHz.txt](../results/builds/accel_build_reports_90MHz.txt) (burst 256) and [results/builds/accel_build_reports_90MHz_burst16.txt](../results/builds/accel_build_reports_90MHz_burst16.txt) (burst 16, the HDMI fix). The shorter bursts also free 3 BRAM tiles: the DMA's MM2S read buffer is sized to hold bursts, so it shrinks with them.
+Reports: [results/builds/accel_build_reports_90MHz.txt](../results/builds/accel_build_reports_90MHz.txt) (burst 256) and [results/builds/accel_build_reports_90MHz_burst16.txt](../results/builds/accel_build_reports_90MHz_burst16.txt) (burst 16, the HDMI fix) and [results/builds/accel_build_reports_90MHz_tile4.txt](../results/builds/accel_build_reports_90MHz_tile4.txt) (tiled kernel). The shorter bursts also free 3 BRAM tiles: the DMA's MM2S read buffer is sized to hold bursts, so it shrinks with them.
 
 - About 5,400 LUTs remain. The accelerator, DMA, larger SmartConnect and interrupt controller add about 6,700 LUTs, well above the 1,027 LUT HLS estimate for the kernel alone.
 - DSPs rose by 8, matching the 8 MAC lanes.
@@ -478,6 +529,90 @@ The accelerator writes its sums to DDR with the S2MM DMA, and the CPU reads them
 
 This is the "bus contention" the integration goal warns about: the accelerator and the display share one DDR port, and long bursts let one master lock out another. Short bursts make the sharing fair without costing throughput.
 
+### Offline calibration (17 December 2026)
+
+The static scales are constants: one per quantized layer, set by the largest |input| seen on the first 10 images. They depend on the model and the calibration images, never on the image being classified, so recomputing them at every start-up (10 FP32 inferences, 37.4 s of the CNN's 39.2 s "calibration") only cost time. Standard post-training quantization calibrates once, offline, and ships the scales.
+
+| File | Change |
+| --- | --- |
+| [quant/calib.c](quant/calib.c), [quant/calib.sh](quant/calib.sh) | Host tool: runs the same calibration code (`kad_int8 = 1`, first 10 images, FP32), writes the maxima to `calib_scales.h`, then runs INT8 on all 100 images with them as a check |
+| `mnist-mlp/src/calib_scales.h`, `mnist-cnn/src/calib_scales.h` | Generated: `calib_max[]`, the input maxima in evaluation order |
+| [kann/kautodiff.c](kann/kautodiff.c) | `kad_q_max[]` is no longer static; `kad_int8_prepare()` quantizes all weights up front, numbered as `kad_eval_marked()` numbers the layers |
+| [mlp.c](mnist-mlp/src/mlp.c), [mnist-cnn.c](mnist-cnn/src/mnist-cnn.c) | `CALIB_OFFLINE 1`: copy `calib_max` into `kad_q_max`, quantize the weights, skip the 10 FP32 runs. 0 keeps calibration on the board. Both print the maxima they used (`[INT8] input maxima`) |
+
+| Model | Input maxima (host, offline) | Host INT8 check |
+| --- | --- | --- |
+| MLP | 1, 8.04757118 | 100/100, predictions equal to the golden reference |
+| CNN | 1, 2.70006061, 6.55359411, 12.8779078 | 100/100, predictions equal to the golden reference |
+
+The host and the MicroBlaze both compute in single-precision float, but the host build may sum in a different order, so the maxima can differ in the last bits from what the board computed. The board prints the maxima it uses, and the golden check covers the predictions.
+
+To regenerate after retraining: `software2/quant/calib.sh`.
+
+**Board results** (tiled bitstream, `USE_ACCEL 1`, timers on; [results/cnn/cnn_hls_int8_tile4_offline_calib.txt](../results/cnn/cnn_hls_int8_tile4_offline_calib.txt), [results/mlp/mlp_hls_int8_tile4_offline_calib.txt](../results/mlp/mlp_hls_int8_tile4_offline_calib.txt)). Both pass the golden check with 100/100, and the board printed the same maxima as the host, to all 9 digits.
+
+| Model | Metric | FP32 CPU @ 100 MHz | Calibrated on the board | Calibrated offline | Speedup vs FP32 |
+| --- | --- | --- | --- | --- | --- |
+| CNN | Calibration / weight quantization | – | 39,158 ms | 1,759 ms (weights only) | – |
+| CNN | Total compute | 338,063 ms | 62,405 ms | **24,992 ms** | **13.5x** |
+| CNN | Inference kernels (`kann_apply1`) | 338,063 ms | 23,247 ms | 23,233 ms | 14.6x |
+| CNN | End to end | 339,501 ms | 63,972 ms | 26,562 ms | 12.8x |
+| MLP | Calibration / weight quantization | – | 489 ms | 148 ms (weights only) | – |
+| MLP | Total compute | 3,077 ms | 725 ms | **384 ms** | **8.0x** |
+| MLP | Inference kernels (`kann_apply1`) | 3,077 ms | 235 ms | 235 ms | 13.1x |
+| MLP | End to end | 4,342 ms | 2,098 ms | 1,759 ms | 2.5x |
+
+- The inference itself is unchanged (same scales, same kernels); only the start-up work went away, as estimated (25.0 s and 384 ms predicted).
+- The FP32 baseline never paid for calibration, so the earlier INT8 totals understated the speedup.
+- The MLP's end-to-end time is now mostly not compute: 1,759 ms against 384 ms of compute. The rest is loading, drawing the 100 digits on the HDMI frame and printing over the UART.
+- Where the CNN's 25 s now goes: quantize inputs and convert outputs on the CPU 11.6 s, INT8 MACs 6.7 s (3.0 s inside accelerator calls), ReLU and max pooling 4.7 s, weight quantization 1.8 s. The first three are what the planned fused requantization targets.
+
+### Software fusion of requantization, ReLU and max pooling (17 December 2026)
+
+Between two quantized layers the unfused INT8 path does: INT32 sums → float (convert) → ReLU → max pooling → select (dropout switch) → quantize to INT8 for the next layer. Only the INT8 values are used by the next layer, so a conv2d now writes them directly from its INT32 sums, with the next layer's scale.
+
+| Fused chain (CNN) | Float nodes skipped | Next layer's INT8 input |
+| --- | --- | --- |
+| conv1 → ReLU → conv2 | ReLU (node 3) | channels-last, 26×26×32, as conv2's patches read it |
+| conv2 → ReLU → max2d → select → dense1 | ReLU (6), max2d (7), select (10) | flattened NCHW, 32×12×12 = 4,608, as the cmul reads it |
+
+The MLP has no conv2d, so nothing is fused there (its hidden layer goes through a bias `add` before the ReLU).
+
+**Why the results are the same bit for bit.** Example: the sums in one 2×2 pool window are 50, −20, 310, 7 and `f = scale_in × scale_w` is positive. Unfused: 50f, −20f, 310f, 7f → ReLU → max = 310f → quantize. Fused: max of the integers = 310 → 310f → ReLU → quantize. Multiplying by a positive number and ReLU never change which value is largest, and the float product `310 × f` is the same instruction either way. The next layer's scale is computed with the same expression the next layer uses.
+
+| File | Change |
+| --- | --- |
+| [kann/kautodiff.c](kann/kautodiff.c) | `kad_fuse`; `kad_int8_prepare()` also plans the fusion: for each conv2d whose only user is a ReLU, follow single users through an optional max2d (no padding) and an optional select that picks the non-dropout input, to the next cmul or conv2d. `kad_fuse_out()` does ReLU, pooling and quantization on the INT32 sums into a buffer the next layer uses as its input; `kad_eval_marked()` skips the planned float nodes |
+| [mlp.c](mnist-mlp/src/mlp.c), [mnist-cnn.c](mnist-cnn/src/mnist-cnn.c) | `#define FUSE 1`, set before `kad_int8_prepare()` (now also called after on-board calibration). Prints `[INT8] fusion on: N float nodes skipped` |
+
+The fused work is timed in the existing "convert or requantize outputs (CPU)" timer; the "quantize inputs" timer now only covers conv1's input image. INT8 inference only: calibration (`kad_int8 = 1`) and FP32 run unfused.
+
+**Host check** (gcc, 100 images, fused against unfused INT8, both with the same scales): CNN 0 of 1,000 output values differ bitwise, 4 float nodes skipped, 100/100; MLP 0 of 1,000 differ, 0 nodes skipped, 100/100. `mb-gcc -O0` compiles both apps.
+
+**Board results** (tiled bitstream, offline scales, `FUSE 1`, timers on; [results/cnn/cnn_hls_int8_tile4_fused.txt](../results/cnn/cnn_hls_int8_tile4_fused.txt), [results/mlp/mlp_hls_int8_tile4_fused.txt](../results/mlp/mlp_hls_int8_tile4_fused.txt)). Both pass the golden check with 100/100. The CNN printed "4 float nodes skipped", the MLP "0".
+
+| Model | Metric | FP32 CPU @ 100 MHz | Offline scales, unfused | Offline scales, fused | Speedup vs FP32 |
+| --- | --- | --- | --- | --- | --- |
+| CNN | Total compute | 338,063 ms | 24,992 ms | **16,556 ms** | **20.4x** |
+| CNN | Inference kernels (`kann_apply1`) | 338,063 ms | 23,233 ms | 14,796 ms | 22.8x |
+| CNN | End to end | 339,501 ms | 26,562 ms | 18,057 ms | 18.8x |
+| MLP | Total compute | 3,077 ms | 384 ms | 388 ms | 7.9x |
+
+Where the CNN's 8.4 s went (inference kernels, 100 images):
+
+| Part | Unfused | Fused | Change |
+| --- | --- | --- | --- |
+| Quantize inputs (CPU) | 5,427 ms | 181 ms (conv1's input image only) | −5,246 ms |
+| Convert outputs / fused ReLU + pool + requantize (CPU) | 6,180 ms | 7,899 ms | +1,719 ms |
+| ReLU | 2,546 ms | 7 ms (dense1's ReLU only) | −2,539 ms |
+| Max pooling | 2,144 ms | not run | −2,144 ms |
+| INT8 MACs | 6,650 ms | 6,492 ms | −158 ms |
+
+- The saving is 8.4 s, below the 13 to 15 s estimated. The estimate assumed the fused pass would cost little more than a ReLU. It does not: the per-value quantization (multiply, `rintf`, clip) did not go away, it moved from the next layer's input into the fused pass. What fusion removed is the extra float passes: writing and re-reading the float maps, ReLU, max pooling, and the separate quantize loop.
+- The fused pass costs about 180 cycles per value at `-O0` (7.9 s over about 40,000 values per image). The MicroBlaze has no float-to-integer rounding instruction, so `rintf` is a library call. This step is now 53% of the CNN's compute; the INT8 MACs are 44%.
+- The MLP is unchanged (388 against 384 ms, within run-to-run noise), as expected: it has no conv2d to fuse.
+- Doing the same step in the accelerator (stage 2) would remove most of the remaining 7.9 s. It would also send back one byte per output instead of four, which shrinks the read back, now 46% of each call.
+
 ## Accelerator plan
 
 ### Where the time goes
@@ -518,12 +653,15 @@ Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnec
 - [x] Write the MicroBlaze driver and update the Vitis platform from the new `.xsa`.
 - [x] Run `conv2d` on the accelerator.
 - [x] Save the CNN accelerator log in `results/`.
-- [ ] Compute the calibration scales offline (58% of CNN total compute).
+- [x] Compute the calibration scales offline (`CALIB_OFFLINE`, quant/calib.sh): CNN 25.0 s (13.5x vs FP32), MLP 384 ms (8.0x), both PASS.
+- [x] Fuse requantization, ReLU and max pooling in software (`FUSE 1`): bit-exact on the host; CNN 16.6 s (20.4x vs FP32), MLP unchanged, both PASS.
+- [ ] Fuse requantization and ReLU into the accelerator's output (stage 2).
 - [x] First convolution on the accelerator (pad 9 values to 16).
 - [x] Time the parts of each accelerator call (`ACCEL_TIMERS`).
 - [x] LANES sweep in HLS (1 to 32): 8 lanes chosen, wider is memory-bound.
 - [x] Output-position tiling sweep in HLS (P = 1 to 16), with a Pareto plot: P = 4 is the knee.
-- [ ] Put the tiled kernel (P = 4) on the board: repackage the IP, rebuild, change `kad_conv_accel()`.
+- [x] Put the tiled kernel (P = 4) on the board: CNN 62.4 s (was 67.5 s), PASS.
+- [x] Rerun the MLP on the tiled bitstream: 725 ms (was 723 ms), PASS.
 - [ ] Flush and invalidate only `n_out × 4` bytes of the result buffer per call.
 - [ ] Set `ACCEL_TIMERS 0` for the final timings.
 - [x] Rebuild the bitstream with 16-beat MM2S bursts: HDMI stays on during CNN inference, no performance cost.

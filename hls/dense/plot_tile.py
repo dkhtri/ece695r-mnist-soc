@@ -11,6 +11,9 @@ pts = [(int(r['TILE']), int(r['DSP']), int(r['LUT']), float(r['est. accel time f
 DSP_BUDGET = 120 - (15 - 8)
 LUT_BUDGET = 32600 - (27175 - 1027)
 KNEE = 4
+# Measured on the board (CNN, 100 images, burst 16): accelerator calls with P = 4
+MEASURED = {1: 7.546, 4: 3.048}  # P = 1 is mac_dense
+ORANGE = '#f47230'
 
 SURF, INK, INK2, GRID, AXIS, BLUE = '#ffffff', '#191919', '#666666', '#e7e7e7', '#c2c2c2', '#257de0'
 W, H = 1100, 470
@@ -50,6 +53,11 @@ def panel(x0, xi, xmax, xticks, xlabel, budget, budget_label):
             o.append('<circle cx="%.1f" cy="%.1f" r="6" fill="%s" stroke="%s" stroke-width="2"/>' % (cx, cy, SURF, BLUE))
         if q[0] == KNEE:
             o.append('<circle cx="%.1f" cy="%.1f" r="11" fill="none" stroke="%s" stroke-width="1.5"/>' % (cx, cy, INK))
+        if q[0] in MEASURED:
+            my = sy(MEASURED[q[0]])
+            o.append('<rect x="%.1f" y="%.1f" width="12" height="12" fill="%s" stroke="%s" stroke-width="2" transform="rotate(45 %.1f %.1f)"/>' % (
+                cx - 6, my - 6, ORANGE, SURF, cx, my))
+            o.append(text(cx + 12, my + 4, 'measured %.1f s' % MEASURED[q[0]], 12, INK))
         label = 'P=%d%s' % (q[0], '' if fits else ' (does not fit)')
         o.append(text(cx + 10, cy - 10, label, 12, INK, 'start', 'bold' if q[0] == KNEE else 'normal'))
     return o
@@ -57,7 +65,7 @@ def panel(x0, xi, xmax, xticks, xlabel, budget, budget_label):
 svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">' % (W, H, W, H),
        '<rect width="100%%" height="100%%" fill="%s"/>' % SURF,
        text(LEFT0 - 60, 34, 'Output-position tiling (P patches per call, 8 lanes): faster with more DSPs and LUTs', 17, INK, 'start', 'bold'),
-       text(LEFT0 - 60, 58, 'Estimated accelerator time for 100 CNN images (s). Filled: fits the current design. Ringed: knee (P=4). HLS estimates plus measured per-call overhead.', 12, INK2),
+       text(LEFT0 - 60, 58, 'Estimated accelerator time for 100 CNN images (s). Filled: fits the current design. Ringed: knee (P=4). Blue: HLS estimate plus measured per-call overhead. Orange diamond: measured on the board.', 12, INK2),
        '<g transform="translate(%d,%d) rotate(-90)">%s</g>' % (LEFT0 - 45, TOP + PH / 2, text(0, 0, 'Accelerator time (s)', 13, INK2, 'middle'))]
 svg += panel(LEFT0, 1, 140, [0, 20, 40, 60, 80, 100, 120, 140], 'DSPs used by the kernel', DSP_BUDGET, '%d DSPs free' % DSP_BUDGET)
 svg += panel(LEFT0 + PW + 110, 2, 7000, [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000], 'LUTs used by the kernel (HLS estimate)',

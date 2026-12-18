@@ -33,9 +33,9 @@
         "lmb_bram": ""
       },
       "axi_timer_0": "",
-      "mac_dense_0": "",
       "axi_dma_0": "",
-      "axi_intc_0": ""
+      "axi_intc_0": "",
+      "mac_tile_0": ""
     },
     "interface_ports": {
       "ddr3": {
@@ -1244,13 +1244,6 @@
         "xci_path": "ip/system_axi_timer_0_0/system_axi_timer_0_0.xci",
         "inst_hier_path": "axi_timer_0"
       },
-      "mac_dense_0": {
-        "vlnv": "xilinx.com:hls:mac_dense:1.0",
-        "ip_revision": "2114917355",
-        "xci_name": "system_mac_dense_0_0",
-        "xci_path": "ip/system_mac_dense_0_0/system_mac_dense_0_0.xci",
-        "inst_hier_path": "mac_dense_0"
-      },
       "axi_dma_0": {
         "vlnv": "xilinx.com:ip:axi_dma:7.1",
         "ip_revision": "30",
@@ -1331,13 +1324,20 @@
         "xci_name": "system_axi_intc_0_0",
         "xci_path": "ip/system_axi_intc_0_0/system_axi_intc_0_0.xci",
         "inst_hier_path": "axi_intc_0"
+      },
+      "mac_tile_0": {
+        "vlnv": "xilinx.com:hls:mac_tile:1.0",
+        "ip_revision": "2114921371",
+        "xci_name": "system_mac_tile_0_0",
+        "xci_path": "ip/system_mac_tile_0_0/system_mac_tile_0_0.xci",
+        "inst_hier_path": "mac_tile_0"
       }
     },
     "interface_nets": {
       "axi_dma_0_M_AXIS_MM2S": {
         "interface_ports": [
           "axi_dma_0/M_AXIS_MM2S",
-          "mac_dense_0/in_r"
+          "mac_tile_0/in_r"
         ]
       },
       "axi_dma_0_M_AXI_MM2S": {
@@ -1409,7 +1409,7 @@
       "axi_smc_M06_AXI": {
         "interface_ports": [
           "axi_smc/M06_AXI",
-          "mac_dense_0/s_axi_control"
+          "mac_tile_0/s_axi_control"
         ]
       },
       "axi_smc_M07_AXI": {
@@ -1432,7 +1432,7 @@
       },
       "mac_dense_0_out_r": {
         "interface_ports": [
-          "mac_dense_0/out_r",
+          "mac_tile_0/out_r",
           "axi_dma_0/S_AXIS_S2MM"
         ]
       },
@@ -1572,8 +1572,8 @@
           "axi_dma_0/s_axi_lite_aclk",
           "axi_dma_0/m_axi_mm2s_aclk",
           "axi_dma_0/m_axi_s2mm_aclk",
-          "mac_dense_0/ap_clk",
-          "axi_intc_0/s_axi_aclk"
+          "axi_intc_0/s_axi_aclk",
+          "mac_tile_0/ap_clk"
         ]
       },
       "mig_7series_0_mmcm_locked": {
@@ -1639,8 +1639,8 @@
           "v_axi4s_vid_out_0/aresetn",
           "axi_timer_0/s_axi_aresetn",
           "axi_dma_0/axi_resetn",
-          "mac_dense_0/ap_rst_n",
-          "axi_intc_0/s_axi_aresetn"
+          "axi_intc_0/s_axi_aresetn",
+          "mac_tile_0/ap_rst_n"
         ]
       },
       "rst_mig_7series_0_166M_peripheral_aresetn": {
@@ -1691,8 +1691,8 @@
                 "range": "64K",
                 "is_excluded": "TRUE"
               },
-              "SEG_mac_dense_0_Reg": {
-                "address_block": "/mac_dense_0/s_axi_control/Reg",
+              "SEG_mac_tile_0_Reg": {
+                "address_block": "/mac_tile_0/s_axi_control/Reg",
                 "offset": "0x44A10000",
                 "range": "64K",
                 "is_excluded": "TRUE",
@@ -1751,8 +1751,8 @@
                 "range": "16K",
                 "offset_high_param": "C_HIGHADDR"
               },
-              "SEG_mac_dense_0_Reg": {
-                "address_block": "/mac_dense_0/s_axi_control/Reg",
+              "SEG_mac_tile_0_Reg": {
+                "address_block": "/mac_tile_0/s_axi_control/Reg",
                 "offset": "0x44A10000",
                 "range": "64K",
                 "offset_base_param": "C_S_AXI_CONTROL_BASEADDR",
@@ -1805,8 +1805,8 @@
                 "range": "16K",
                 "offset_high_param": "C_HIGHADDR"
               },
-              "SEG_mac_dense_0_Reg": {
-                "address_block": "/mac_dense_0/s_axi_control/Reg",
+              "SEG_mac_tile_0_Reg": {
+                "address_block": "/mac_tile_0/s_axi_control/Reg",
                 "offset": "0x44A10000",
                 "range": "64K",
                 "offset_base_param": "C_S_AXI_CONTROL_BASEADDR",
@@ -1862,8 +1862,8 @@
                 "range": "64K",
                 "is_excluded": "TRUE"
               },
-              "SEG_mac_dense_0_Reg": {
-                "address_block": "/mac_dense_0/s_axi_control/Reg",
+              "SEG_mac_tile_0_Reg": {
+                "address_block": "/mac_tile_0/s_axi_control/Reg",
                 "offset": "0x44A10000",
                 "range": "64K",
                 "is_excluded": "TRUE",
@@ -1917,8 +1917,8 @@
                 "range": "64K",
                 "is_excluded": "TRUE"
               },
-              "SEG_mac_dense_0_Reg": {
-                "address_block": "/mac_dense_0/s_axi_control/Reg",
+              "SEG_mac_tile_0_Reg": {
+                "address_block": "/mac_tile_0/s_axi_control/Reg",
                 "offset": "0x44A10000",
                 "range": "64K",
                 "is_excluded": "TRUE",

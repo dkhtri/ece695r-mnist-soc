@@ -1,86 +1,101 @@
 {
    "ActiveEmotionalView":"Default View",
-   "Default View_ScaleFactor":"0.720505",
-   "Default View_TopLeft":"2309,-516",
+   "Default View_ScaleFactor":"0.360253",
+   "Default View_TopLeft":"-144,-761",
    "ExpandedHierarchyInLayout":"",
    "guistr":"# # String gsaved with Nlview 7.5.8 2022-09-21 7111 VDI=41 GEI=38 GUI=JA:10.0 TLS
 #  -string -flagsOSRD
-preplace port ddr3 -pg 1 -lvl 9 -x 3420 -y -200 -defaultsOSRD
-preplace port uart -pg 1 -lvl 9 -x 3420 -y -20 -defaultsOSRD
-preplace port gpio_in -pg 1 -lvl 9 -x 3420 -y 40 -defaultsOSRD
-preplace port gpio_out -pg 1 -lvl 9 -x 3420 -y 60 -defaultsOSRD
-preplace port hdmi_tx_0 -pg 1 -lvl 9 -x 3420 -y 720 -defaultsOSRD
+preplace port ddr3 -pg 1 -lvl 9 -x 4280 -y -200 -defaultsOSRD
+preplace port uart -pg 1 -lvl 9 -x 4280 -y -20 -defaultsOSRD
+preplace port gpio_in -pg 1 -lvl 9 -x 4280 -y 40 -defaultsOSRD
+preplace port gpio_out -pg 1 -lvl 9 -x 4280 -y 60 -defaultsOSRD
+preplace port hdmi_tx_0 -pg 1 -lvl 9 -x 4280 -y 720 -defaultsOSRD
 preplace port port-id_CLK_100MHZ -pg 1 -lvl 0 -x 0 -y -50 -defaultsOSRD
 preplace port port-id_sys_rst -pg 1 -lvl 0 -x 0 -y -70 -defaultsOSRD
 preplace inst clk_wiz_0 -pg 1 -lvl 2 -x 580 -y 110 -defaultsOSRD
 preplace inst mdm_1 -pg 1 -lvl 2 -x 580 -y -50 -defaultsOSRD
-preplace inst rst_clk_wiz_0_100M -pg 1 -lvl 5 -x 1990 -y -130 -defaultsOSRD
+preplace inst rst_clk_wiz_0_100M -pg 1 -lvl 5 -x 2830 -y -130 -defaultsOSRD
 preplace inst mig_7series_0 -pg 1 -lvl 2 -x 580 -y -200 -defaultsOSRD
-preplace inst axi_smc -pg 1 -lvl 6 -x 2390 -y -290 -defaultsOSRD
-preplace inst rst_mig_7series_0_166M -pg 1 -lvl 4 -x 1560 -y -130 -defaultsOSRD
-preplace inst axi_uartlite_0 -pg 1 -lvl 3 -x 1050 -y -260 -defaultsOSRD
-preplace inst axi_gpio_0 -pg 1 -lvl 3 -x 1050 -y 50 -defaultsOSRD
+preplace inst axi_smc -pg 1 -lvl 6 -x 3260 -y -290 -defaultsOSRD
+preplace inst rst_mig_7series_0_166M -pg 1 -lvl 4 -x 1710 -y 104 -defaultsOSRD
+preplace inst axi_uartlite_0 -pg 1 -lvl 3 -x 1060 -y -260 -defaultsOSRD
+preplace inst axi_gpio_0 -pg 1 -lvl 3 -x 1060 -y 50 -defaultsOSRD
 preplace inst proc_sys_reset_0 -pg 1 -lvl 1 -x 220 -y 640 -defaultsOSRD
-preplace inst v_tc_0 -pg 1 -lvl 3 -x 1050 -y 720 -defaultsOSRD
-preplace inst v_frmbuf_rd_0 -pg 1 -lvl 4 -x 1560 -y 500 -defaultsOSRD
-preplace inst v_axi4s_vid_out_0 -pg 1 -lvl 4 -x 1560 -y 930 -defaultsOSRD
-preplace inst hdmi_tx_0 -pg 1 -lvl 5 -x 1990 -y 720 -defaultsOSRD
-preplace inst microblaze_0 -pg 1 -lvl 3 -x 1050 -y -610 -defaultsOSRD
-preplace inst microblaze_0_local_memory -pg 1 -lvl 4 -x 1560 -y -650 -defaultsOSRD
-preplace inst axi_timer_0 -pg 1 -lvl 5 -x 1990 -y 270 -defaultsOSRD
-preplace inst mac_dense_0 -pg 1 -lvl 8 -x 3220 -y -20 -defaultsOSRD
-preplace inst axi_dma_0 -pg 1 -lvl 7 -x 2800 -y -390 -defaultsOSRD
-preplace inst axi_intc_0 -pg 1 -lvl 8 -x 3220 -y -240 -defaultsOSRD
-preplace netloc axi_dma_0_s2mm_introut 1 7 1 3000 -330n
+preplace inst v_tc_0 -pg 1 -lvl 3 -x 1060 -y 720 -defaultsOSRD
+preplace inst v_frmbuf_rd_0 -pg 1 -lvl 4 -x 1710 -y 734 -defaultsOSRD
+preplace inst v_axi4s_vid_out_0 -pg 1 -lvl 4 -x 1710 -y 1164 -defaultsOSRD
+preplace inst hdmi_tx_0 -pg 1 -lvl 5 -x 2830 -y 720 -defaultsOSRD
+preplace inst microblaze_0 -pg 1 -lvl 3 -x 1060 -y -610 -defaultsOSRD
+preplace inst microblaze_0_local_memory -pg 1 -lvl 4 -x 1710 -y -648 -defaultsOSRD
+preplace inst axi_timer_0 -pg 1 -lvl 5 -x 2830 -y 270 -defaultsOSRD
+preplace inst axi_dma_0 -pg 1 -lvl 7 -x 3670 -y -390 -defaultsOSRD
+preplace inst axi_intc_0 -pg 1 -lvl 8 -x 4070 -y -240 -defaultsOSRD
+preplace inst mac_tile_0 -pg 1 -lvl 8 -x 4070 -y 170 -defaultsOSRD
+preplace inst microblaze_0_local_memory|dlmb_v10 -pg 1 -lvl 1 -x 1820 -y -628 -defaultsOSRD
+preplace inst microblaze_0_local_memory|ilmb_v10 -pg 1 -lvl 1 -x 1820 -y -458 -defaultsOSRD
+preplace inst microblaze_0_local_memory|dlmb_bram_if_cntlr -pg 1 -lvl 2 -x 2070 -y -608 -defaultsOSRD
+preplace inst microblaze_0_local_memory|ilmb_bram_if_cntlr -pg 1 -lvl 2 -x 2070 -y -438 -defaultsOSRD
+preplace inst microblaze_0_local_memory|lmb_bram -pg 1 -lvl 3 -x 2320 -y -598 -defaultsOSRD
+preplace netloc axi_dma_0_s2mm_introut 1 7 1 3890 -330n
 preplace netloc clk_100MHz_1 1 0 2 NJ -50 400
-preplace netloc clk_wiz_0_clk_out2 1 1 2 450 -300 710
-preplace netloc clk_wiz_0_clk_out3 1 1 2 420 -320 720
-preplace netloc clk_wiz_0_locked 1 0 5 40 220 N 220 810 160 N 160 1800J
-preplace netloc clk_wiz_0_pix_clk 1 0 5 30 740 NJ 740 710 610 1300 660 N
-preplace netloc clk_wiz_0_pix_clkx5 1 2 3 NJ 140 NJ 140 1750
-preplace netloc mdm_1_debug_sys_rst 1 2 3 NJ -40 1340 -10 1770J
-preplace netloc microblaze_0_Clk 1 2 6 770 -510 1370 -260 1780 -240 2200 -100 2590 -230 3050
-preplace netloc mig_7series_0_mmcm_locked 1 2 2 730 -90 N
-preplace netloc mig_7series_0_ui_clk 1 2 4 760 -170 1360 -250 NJ -250 N
-preplace netloc mig_7series_0_ui_clk_sync_rst 1 2 2 750 -150 N
-preplace netloc proc_sys_reset_0_peripheral_aresetn 1 1 2 400J 750 710
-preplace netloc proc_sys_reset_0_peripheral_reset 1 1 4 430J 620 NJ 620 1290 720 N
-preplace netloc reset_rtl_0_1 1 0 5 20J -70 410 -360 780 -340 N -340 1800
-preplace netloc rst_clk_wiz_0_100M_bus_struct_reset 1 3 3 1380 -750 NJ -750 2180
-preplace netloc rst_clk_wiz_0_100M_mb_reset 1 2 4 810 -500 NJ -500 NJ -500 2170
-preplace netloc rst_clk_wiz_0_100M_peripheral_aresetn 1 2 6 800 -50 1320 110 1790 110 2230 -90 2610 -220 3060
-preplace netloc rst_mig_7series_0_166M_peripheral_aresetn 1 1 4 440 -310 780J -160 1290 -240 1740
-preplace netloc v_axi4s_vid_out_0_vtg_ce 1 2 3 810 820 1340J 790 1740
-preplace netloc axi_dma_0_M_AXIS_MM2S 1 7 1 3030 -410n
-preplace netloc axi_dma_0_M_AXI_MM2S 1 5 3 2250 -120 NJ -120 2990
-preplace netloc axi_dma_0_M_AXI_S2MM 1 5 3 2240 -110 NJ -110 2980
-preplace netloc axi_gpio_0_GPIO 1 3 6 NJ 40 NJ 40 NJ 40 NJ 40 3060 70 3380
-preplace netloc axi_gpio_0_GPIO2 1 3 6 NJ 60 NJ 60 NJ 60 NJ 60 2980 80 3400
-preplace netloc axi_intc_0_interrupt 1 2 7 800 -360 NJ -360 NJ -360 2220J -140 NJ -140 NJ -140 3380
-preplace netloc axi_smc_M00_AXI 1 2 5 810 -60 1360J -30 NJ -30 NJ -30 2570
-preplace netloc axi_smc_M01_AXI 1 2 5 810 -30 1330J -20 NJ -20 NJ -20 2550
-preplace netloc axi_smc_M02_AXI 1 1 6 430 -350 NJ -350 NJ -350 NJ -350 2210J -150 2530
-preplace netloc axi_smc_M03_AXI 1 3 4 1380 100 NJ 100 NJ 100 2560
-preplace netloc axi_smc_M04_AXI 1 4 3 1810 -10 NJ -10 2540
-preplace netloc axi_smc_M05_AXI 1 6 1 2580 -440n
-preplace netloc axi_smc_M06_AXI 1 6 2 NJ -240 3010
-preplace netloc axi_smc_M07_AXI 1 6 2 2600J -250 3020
-preplace netloc axi_uartlite_0_UART 1 3 6 1350J 0 NJ 0 2250J -40 NJ -40 3040 -110 3400
+preplace netloc clk_wiz_0_clk_out2 1 1 2 430 220 720
+preplace netloc clk_wiz_0_clk_out3 1 1 2 450 -310 710
+preplace netloc clk_wiz_0_locked 1 0 5 30 230 N 230 750 220 N 220 2620J
+preplace netloc clk_wiz_0_pix_clk 1 0 5 40 540 NJ 540 780 620 1440 634 2520
+preplace netloc clk_wiz_0_pix_clkx5 1 2 3 NJ 140 1300J 200 2530
+preplace netloc mdm_1_debug_sys_rst 1 2 3 NJ -40 1500 -110 NJ
+preplace netloc microblaze_0_Clk 1 2 6 760 -458 1480 -260 2630 -260 3050 -80 3460 -230 3900
+preplace netloc mig_7series_0_mmcm_locked 1 2 2 740 -120 1320
+preplace netloc mig_7series_0_ui_clk 1 2 4 770 -140 1510 -250 NJ -250 N
+preplace netloc mig_7series_0_ui_clk_sync_rst 1 2 2 750 -30 1300
+preplace netloc proc_sys_reset_0_peripheral_aresetn 1 1 2 NJ 680 720
+preplace netloc proc_sys_reset_0_peripheral_reset 1 1 4 440J 600 NJ 600 1450 644 2510
+preplace netloc reset_rtl_0_1 1 0 5 20J -70 420 -300 790 -150 N -150 N
+preplace netloc rst_clk_wiz_0_100M_bus_struct_reset 1 3 3 1520 -330 2490J -340 3010
+preplace netloc rst_clk_wiz_0_100M_mb_reset 1 2 4 820 -748 NJ -748 NJ -748 3020
+preplace netloc rst_clk_wiz_0_100M_peripheral_aresetn 1 2 6 810 230 1470 230 2640 54 3030 -70 3480 -220 3910
+preplace netloc rst_mig_7series_0_166M_peripheral_aresetn 1 1 4 440 -340 NJ -340 1500 -320 2490
+preplace netloc v_axi4s_vid_out_0_vtg_ce 1 2 3 800 610 NJ 610 2490
+preplace netloc axi_dma_0_M_AXIS_MM2S 1 7 1 3880 -410n
+preplace netloc axi_dma_0_M_AXI_MM2S 1 5 3 3120 -120 NJ -120 3860
+preplace netloc axi_dma_0_M_AXI_S2MM 1 5 3 3110 -110 NJ -110 3850
+preplace netloc axi_gpio_0_GPIO 1 3 6 1490J -6 NJ -6 NJ -6 NJ -6 N -6 4260
+preplace netloc axi_gpio_0_GPIO2 1 3 6 1500J 4 NJ 4 NJ 4 NJ 4 N 4 4250
+preplace netloc axi_intc_0_interrupt 1 2 7 800 -180 1310J -240 NJ -240 3070J -100 NJ -100 NJ -100 4240
+preplace netloc axi_smc_M00_AXI 1 2 5 720 -170 1300J -300 NJ -300 3100J -140 3430
+preplace netloc axi_smc_M01_AXI 1 2 5 820 -130 1320J -290 NJ -290 3080J -130 3420
+preplace netloc axi_smc_M02_AXI 1 1 6 430 -768 NJ -768 NJ -768 NJ -768 NJ -768 3400
+preplace netloc axi_smc_M03_AXI 1 3 4 1520 -280 NJ -280 3090J -150 3400
+preplace netloc axi_smc_M04_AXI 1 4 3 2650 44 NJ 44 3410
+preplace netloc axi_smc_M05_AXI 1 6 1 3440 -440n
+preplace netloc axi_smc_M06_AXI 1 6 2 NJ -240 3870
+preplace netloc axi_smc_M07_AXI 1 6 2 3470J -250 3870
+preplace netloc axi_uartlite_0_UART 1 3 6 NJ -270 NJ -270 3060J -60 NJ -60 N -60 4260
 preplace netloc hdmi_tx_0_hdmi_tx 1 5 4 NJ 720 NJ 720 N 720 N
-preplace netloc mac_dense_0_out_r 1 6 3 2620 -270 3010J -330 3390
-preplace netloc microblaze_0_M_AXI_DC 1 3 3 1380J -560 NJ -560 2230
-preplace netloc microblaze_0_M_AXI_DP 1 3 3 1320J -740 NJ -740 2250
-preplace netloc microblaze_0_M_AXI_IC 1 3 3 NJ -570 NJ -570 2240
-preplace netloc microblaze_0_debug 1 2 1 740 -620n
-preplace netloc microblaze_0_dlmb_1 1 3 1 1290J -680n
-preplace netloc microblaze_0_ilmb_1 1 3 1 1350 -660n
-preplace netloc mig_7series_0_DDR3 1 2 7 790J -180 1320 -230 NJ -230 2190J -130 N -130 N -130 3400
-preplace netloc v_axi4s_vid_out_0_vid_io_out 1 4 1 1810 640n
-preplace netloc v_frmbuf_rd_0_m_axi_mm_video 1 4 2 1760 -330 NJ
-preplace netloc v_frmbuf_rd_0_m_axis_video 1 3 2 1380 580 1740
-preplace netloc v_tc_0_vtiming_out 1 3 1 1310 710n
-levelinfo -pg 1 0 220 580 1050 1560 1990 2390 2800 3220 3420
-pagesize -pg 1 -db -bbox -sgen -390 -840 3550 1070
+preplace netloc mac_dense_0_out_r 1 6 3 3490 -140 NJ -140 4230
+preplace netloc microblaze_0_M_AXI_DC 1 3 3 1340J -758 NJ -758 3100
+preplace netloc microblaze_0_M_AXI_DP 1 3 3 1370J -738 NJ -738 3080
+preplace netloc microblaze_0_M_AXI_IC 1 3 3 1510J -310 NJ -310 N
+preplace netloc microblaze_0_debug 1 2 1 730 -620n
+preplace netloc microblaze_0_dlmb_1 1 3 1 1380J -650n
+preplace netloc microblaze_0_ilmb_1 1 3 1 1520 -630n
+preplace netloc mig_7series_0_DDR3 1 2 7 780J -160 1330 -230 NJ -230 3040J -90 N -90 N -90 4260
+preplace netloc v_axi4s_vid_out_0_vid_io_out 1 4 1 2650 640n
+preplace netloc v_frmbuf_rd_0_m_axi_mm_video 1 4 2 2500 -330 NJ
+preplace netloc v_frmbuf_rd_0_m_axis_video 1 3 2 1530 654 2480
+preplace netloc v_tc_0_vtiming_out 1 3 1 1460 710n
+preplace netloc microblaze_0_local_memory|SYS_Rst_1 1 0 2 1700 -548 1950
+preplace netloc microblaze_0_local_memory|microblaze_0_Clk 1 0 2 1690 -538 1940
+preplace netloc microblaze_0_local_memory|microblaze_0_dlmb 1 0 1 N -648
+preplace netloc microblaze_0_local_memory|microblaze_0_dlmb_bus 1 1 1 N -628
+preplace netloc microblaze_0_local_memory|microblaze_0_dlmb_cntlr 1 2 1 N -608
+preplace netloc microblaze_0_local_memory|microblaze_0_ilmb 1 0 1 N -478
+preplace netloc microblaze_0_local_memory|microblaze_0_ilmb_bus 1 1 1 N -458
+preplace netloc microblaze_0_local_memory|microblaze_0_ilmb_cntlr 1 2 1 2190 -588n
+levelinfo -pg 1 0 220 580 1060 1710 2830 3260 3670 4070 4280
+levelinfo -hier microblaze_0_local_memory * 1820 2070 2320 *
+pagesize -pg 1 -db -bbox -sgen -390 -840 4410 1310
+pagesize -hier microblaze_0_local_memory -db -bbox -sgen 1660 -708 2450 -358
 "
 }
 {

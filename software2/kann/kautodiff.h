@@ -238,6 +238,15 @@ extern unsigned long long kad_op_ticks[KAD_MAX_OP];
 extern int kad_quant_bits; /* 0: FP32; 2..16: cmul and conv2d inputs and weights */
 /* Integer INT8 cmul and conv2d with static scales: 0 off, 1 calibrate (runs FP32), 2 run INT8 */
 extern int kad_int8;
+/* Largest |input| of each cmul and conv2d node, in evaluation order (KAD_MAX_Q = 8 of them): the static scales.
+   Filled by calibration (kad_int8 = 1) or copied from a header made offline (quant/calib.c). */
+extern float kad_q_max[];
+/* Quantize all weights now instead of on the first INT8 inference; n and a are a kann_t's n and v. */
+void kad_int8_prepare(int n, kad_node_t **a);
+/* 1 (set before kad_int8_prepare): a conv2d hands the next layer INT8 input directly, doing ReLU, max pooling
+   and requantization on its INT32 sums; same results as 0. kad_fuse_layers(): float nodes skipped. */
+extern int kad_fuse;
+int kad_fuse_layers(void);
 /* 1: run the INT8 cmul dot products on the FPGA accelerator (MicroBlaze only); failures fall back to the CPU */
 extern int kad_accel;
 extern int kad_accel_fail;

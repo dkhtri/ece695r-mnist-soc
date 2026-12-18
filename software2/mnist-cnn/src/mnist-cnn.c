@@ -15,11 +15,14 @@
 #include "ece695r/ece695r_video.h"
 #include "ece695r/ece695r_files.h"
 #include "xil_cache.h"
+#include "calib_scales.h"
 #define USE_HDMI_DISPLAY 1
 #define USE_ACCEL 1   /* 1: dense layers on the FPGA accelerator (needs USE_INT8 1); 2: also check each result against the CPU */
 #define ACCEL_TIMERS 1 /* 1: split the accelerator time into transfer and compute; 0 for final timings */
 #define USE_INT8 1     /* 0: FP32 baseline */
-#define NUM_CALIB 10   /* images used to fix the static INT8 scales */
+#define NUM_CALIB 10   /* images used to fix the static INT8 scales (on the board, when CALIB_OFFLINE is 0) */
+#define FUSE 1         /* 1: fuse conv2d + ReLU (+ max pooling) + requantization into one INT8 pass */
+#define CALIB_OFFLINE 1 /* 1: scales from calib_scales.h, made on the host by quant/calib.sh; 0: calibrate here */
 #define DCACHE_ON 1    /* 0: rerun without the D-cache to see which kernels are memory-bound */
 /* Golden reference: classes predicted by the x86 host build (-DECE695R=0) of this C code. */
 static const char golden_ref[] =
@@ -163,12 +166,26 @@ int main(int argc, char *argv[])
 		kad_accel = USE_ACCEL;
 		kad_accel_timing = ACCEL_TIMERS;
 #if USE_INT8
-		/* Fix the static scales on the first images; the weights are quantized here, once. */
 		t0 = ece695r_timer_read();
+#if CALIB_OFFLINE
+		/* Static scales computed offline on the host; only the weights are quantized here, once. */
+		memcpy(kad_q_max, calib_max, sizeof(calib_max));
+		kad_int8 = 2;
+		kad_fuse = FUSE;
+		kad_int8_prepare(ann->n, ann->v);
+#else
+		/* Fix the static scales on the first images; the weights are quantized here, once. */
 		kad_int8 = 1;
 		for (i = 0; i < NUM_CALIB; i++) kann_apply1(ann, x->x[i]);
 		kad_int8 = 2;
+		kad_fuse = FUSE;
+		kad_int8_prepare(ann->n, ann->v);
+#endif
+		printf("[INT8] fusion %s: %d float nodes skipped\n", FUSE? "on" : "off", kad_fuse_layers());
 		t_calib = ece695r_timer_read() - t0;
+		printf("[INT8] input maxima (%s):", CALIB_OFFLINE? "offline" : "calibrated here");
+		for (i = 0; i < CALIB_N_LAYERS; i++) printf(" %.9g", kad_q_max[i]);
+		printf("\n");
 		memset(kad_op_ticks, 0, sizeof(kad_op_ticks)); /* do not count calibration */
 #endif
 		t_begin = ece695r_timer_read();
@@ -244,12 +261,12 @@ int main(int argc, char *argv[])
 		   only ever measured the first; the second was never begun. */
 		ece695r_timer_report("inference", t_end - t_begin);
 #if USE_INT8
-		ece695r_timer_report("calibration (includes weight quantization)", t_calib);
+		ece695r_timer_report(CALIB_OFFLINE? "weight quantization (scales computed offline)" : "calibration (includes weight quantization)", t_calib);
 #endif
 		/* The timer starts at zero before the model is loaded, so t_end is the whole run:
 		   loading, drawing, calibration and weight quantization, and the inference loop. */
 		ece695r_timer_report("end to end", t_end);
-		ece695r_timer_report("total compute (calibration + weight quantization + inference kernels)", t_calib + t_apply);
+		ece695r_timer_report(CALIB_OFFLINE? "total compute (weight quantization + inference kernels)" : "total compute (calibration + weight quantization + inference kernels)", t_calib + t_apply);
 		ece695r_timer_report("compute (kann_apply1)", t_apply);
 		ece695r_timer_breakdown(kad_op_name, kad_op_ticks, KAD_MAX_OP, t_apply);
 #if USE_INT8
