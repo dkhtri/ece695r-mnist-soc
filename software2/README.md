@@ -210,6 +210,35 @@ Cycles are estimated from the reported II and pipeline depths: `beats + load dep
 - **More lanes would not show in the total anyway.** Even if fed, 16 lanes save about 600 cycles per conv 2 call: about 0.4 s of the CNN's 67.5 s (0.6%). Per-call overhead (about 3,800 cycles) and CPU work dominate.
 - **Choice:** 8 lanes matches one 64-bit beat to one cycle of MACs, uses 8 of 120 DSPs and 1,027 of 32,600 LUTs, and is the widest the memory system can keep busy.
 
+### Output-position tiling sweep (17 December 2026)
+
+The LANES sweep shows the kernel is fed by one weight byte per lane per cycle, so it cannot go wider. Tiling reuses each weight byte instead: one call takes **P conv patches**, and every weight beat is multiplied against all P of them. P times the MACs per cycle from the same DDR traffic, and P times fewer calls, so P times less of the per-call overhead that the call timers showed dominates.
+
+[hls/dense/mac_tile.cpp](../hls/dense/mac_tile.cpp) is a separate HLS top (`mac_tile`), so the IP on the board is unchanged. Patch 0 uses the full 4,608-input buffer, so dense layers still run with one patch; patches 2 to P use 512-input buffers (conv 2 needs 288). A new AXI4-Lite register, `n_pos`, gives the number of patches in a call (0 is taken as 1). Output order: for each filter, the P sums. [mac_tile_tb.cpp](../hls/dense/mac_tile_tb.cpp) checks conv calls with 1 to P patches, a partial last tile and all dense layers against `kad_dot_int8()`. [sweep_tile.sh](../hls/dense/sweep_tile.sh) runs C simulation and C synthesis for P = 1, 2, 4, 8, 16 and writes [results/hls/tile_sweep.md](../results/hls/tile_sweep.md); [plot_tile.py](../hls/dense/plot_tile.py) draws [results/hls/tile_pareto.png](../results/hls/tile_pareto.png).
+
+| P | C sim | II | DSP | LUT | FF | BRAM18 | Conv 2 call (cycles) | Per output position | Calls per image | Est. accelerator time, 100 images |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | PASS | 1 | 8 | 1,375 | 954 | 4 | 1,509 | 1,509 | 1,254 | 7.8 s (measured: 7.5 s) |
+| 2 | PASS | 1 | 16 | 1,799 | 1,276 | 6 | 1,609 | 804 | 628 | 4.0 s |
+| **4** | PASS | 1 | 32 | 2,127 | 1,541 | 10 | 1,745 | 436 | 315 | **2.1 s** |
+| 8 | PASS | 1 | 64 | 2,810 | 2,005 | 18 | 2,017 | 252 | 159 | 1.1 s |
+| 16 | PASS | 1 | 130 | 4,122 | 2,924 | 34 | 2,561 | 160 | 81 | 0.6 s, does not fit (120 DSPs) |
+
+All five have the same estimated clock period, 8.1 ns (about 124 MHz).
+
+![Tiling Pareto plot](../results/hls/tile_pareto.png)
+
+**How the time is estimated.** Kernel cycles per call come from the reported pipeline depths. Each call also pays 4,601 cycles measured on the board: setup 1,559, send input 735, read back 1,547, and DMA start and polling (weights + MACs 1,567 minus the kernel's own 807 for the average call). Calls per image: conv 1 is 676 positions, conv 2 is 576, plus the two dense layers. At P = 1 the estimate is 7.8 s against 7.5 s measured, so the model is about 3% high.
+
+**Reading the trade-off.**
+- **Every point is on the Pareto front.** More P always costs more DSPs, LUTs and BRAM, and always saves time. None is dominated, so the choice is set by the budget and by diminishing returns.
+- **P = 4 is the knee.** Going from 1 to 4 saves 5.7 s for 24 more DSPs and about 750 LUTs. Going from 4 to 8 saves only 1.0 s more for 32 more DSPs and about 680 LUTs. P = 16 needs 130 DSPs, more than the chip has.
+- **Budget in the current design:** 113 DSPs, about 6,450 LUTs and 93 BRAM18 are left for the kernel. P = 4 and P = 8 fit. P = 8 would put the design at about 89% LUT use, where timing at 89.9 MHz is already close, so P = 4 is the safer pick.
+- **Effect on the whole CNN.** Estimated: about 61.8 s total compute with P = 4, against 67.5 s now (about 8% less). The calibration (39 s) and the CPU steps are unchanged.
+- **P = 1 costs about 350 LUTs more than `mac_dense`.** That is the extra patch buffer and the output loop, which exist even when unused.
+
+**Not done yet.** These are HLS estimates; nothing tiled is on the board. Using it needs the IP repackaged and added in place of `mac_dense`, a rebuild, and a driver change: `kad_conv_accel()` would build P patches per call, set `n_pos`, and scatter P × 32 sums. The result buffer (128 sums) holds P = 4 for conv calls.
+
 ## Block design with the accelerator (phase 2, 15 December 2026)
 
 [hardware/add_accel.tcl](../hardware/add_accel.tcl) adds `mac_dense_0`, `axi_dma_0` and `axi_intc_0` to the block design, turns on MicroBlaze interrupts, widens the SmartConnect to 6 slaves and 8 masters, and pins the accelerator at 0x44A10000. [hardware/build_accel.tcl](../hardware/build_accel.tcl) runs implementation to bitstream, fails if WNS is negative, and exports the `.xsa` and `system_bd.tcl`.
@@ -493,6 +522,8 @@ Timing slack at 100 MHz was 0.058 ns before the accelerator. DMA and interconnec
 - [x] First convolution on the accelerator (pad 9 values to 16).
 - [x] Time the parts of each accelerator call (`ACCEL_TIMERS`).
 - [x] LANES sweep in HLS (1 to 32): 8 lanes chosen, wider is memory-bound.
+- [x] Output-position tiling sweep in HLS (P = 1 to 16), with a Pareto plot: P = 4 is the knee.
+- [ ] Put the tiled kernel (P = 4) on the board: repackage the IP, rebuild, change `kad_conv_accel()`.
 - [ ] Flush and invalidate only `n_out × 4` bytes of the result buffer per call.
 - [ ] Set `ACCEL_TIMERS 0` for the final timings.
 - [x] Rebuild the bitstream with 16-beat MM2S bursts: HDMI stays on during CNN inference, no performance cost.
